@@ -1,0 +1,109 @@
+name: Build APK
+
+run-name: Build ${{ github.ref_name }}
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RTCW_REPO: rtcwcoop/rtcwcoop
+  RTCW_REF: 4bd1b6a46e7ea5a5a3a6019deba2fae2bc4b46c5
+  IORTCW_REPO: https://github.com/iortcw/iortcw.git
+  IORTCW_REF: 438e7d413b5f7277187c35b032eb0ef9093ae778
+  SDL_REPO: https://github.com/libsdl-org/SDL.git
+  SDL_REF: release-2.30.9
+  OPENAL_REPO: https://github.com/kcat/openal-soft.git
+  OPENAL_REF: 1.23.1
+  NDK_VERSION: 26.1.10909125
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write          # only used to publish a release when a v* tag is pushed
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: ${{ env.RTCW_REPO }}
+          ref: ${{ env.RTCW_REF }}
+
+      - uses: actions/checkout@v7
+        with:
+          path: touch
+
+      - name: Fetch iortcw (single player + multiplayer engines)
+        run: |
+          git clone --quiet "$IORTCW_REPO" 3rdparty/iortcw
+          git -C 3rdparty/iortcw checkout --quiet "$IORTCW_REF"
+
+      - name: Fetch SDL
+        run: git clone --quiet --depth 1 --branch "$SDL_REF" "$SDL_REPO" 3rdparty/SDL
+
+      - name: Fetch OpenAL Soft
+        run: git clone --quiet --depth 1 --branch "$OPENAL_REF" "$OPENAL_REPO" 3rdparty/openal-soft
+
+      - name: Apply WolfCore Engine
+        run: |
+          python3 touch/scripts/prepare.py . touch 3rdparty/iortcw
+          find . -name gradle-wrapper.jar -not -path './touch/*' -delete
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install dependencies
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;${NDK_VERSION}" "cmake;3.22.1" "platforms;android-34" "build-tools;34.0.0"
+
+      - uses: gradle/actions/setup-gradle@v5
+        with:
+          gradle-version: '8.7'
+          validate-wrappers: false
+
+      - name: Read version
+        run: echo "VERSION=$(tr -d '[:space:]' < touch/VERSION)" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        shell: bash
+        run: |
+          set +e
+          gradle -p touch/android assembleRelease --no-daemon --stacktrace \
+            -PrtcwcoopDir="$GITHUB_WORKSPACE" -PiortcwDir="$GITHUB_WORKSPACE/3rdparty/iortcw" -Psdl2Dir="$GITHUB_WORKSPACE/3rdparty/SDL" -PopenalDir="$GITHUB_WORKSPACE/3rdparty/openal-soft" 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ "$code" != "0" ]; then
+            errors=$(grep -E "error:|fatal error|undefined reference|undefined symbol|What went wrong|Execution failed|CMake Error|ld: error|FAILED" -A3 build.log | head -60 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::error title=Build errors::${errors}"
+          fi
+          exit $code
+
+      - name: Rename APK
+        run: mv touch/android/app/build/outputs/apk/release/app-release.apk "WolfCore-Engine-${VERSION}.apk"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: WolfCore-Engine-${{ env.VERSION }}.apk
+          archive: false
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [ "$tag" != "v${VERSION}" ]; then
+            echo "::error::Tag $tag does not match the VERSION file (v${VERSION})"
+            exit 1
+          fi
+          # release notes = the matching section of CHANGELOG.md
+          awk -v v="$VERSION" '/^## \[/ { f = ($0 ~ "^## \\[" v "\\]") ; next } f' touch/CHANGELOG.md > notes.md
+          gh release create "$tag" "WolfCore-Engine-${VERSION}.apk" \
+            --repo "$GITHUB_REPOSITORY" --title "WolfCore Engine ${VERSION}" --notes-file notes.md --prerelease

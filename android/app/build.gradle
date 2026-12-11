@@ -1,0 +1,53 @@
+plugins { id 'com.android.application' }
+
+def rtcwcoopDir = project.findProperty('rtcwcoopDir') ?: ''
+def iortcwDir = project.findProperty('iortcwDir') ?: ''
+def sdl2Dir     = project.findProperty('sdl2Dir') ?: ''
+def openalDir   = project.findProperty('openalDir') ?: ''
+def appVersion  = file('../../VERSION').text.trim()
+
+android {
+    lint { abortOnError false; checkReleaseBuilds false }
+    namespace 'com.wolfcore.engine'
+    compileSdk 34
+    ndkVersion '26.1.10909125'
+    buildFeatures { buildConfig true }
+
+    defaultConfig {
+        applicationId 'com.wolfcore.engine'
+        minSdk 24
+        targetSdk 33
+        versionCode 1
+        versionName appVersion
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments "-DRTCWCOOP_DIR=${rtcwcoopDir}", "-DIORTCW_DIR=${iortcwDir}", "-DSDL2_SRC=${sdl2Dir}", "-DOPENAL_SRC=${openalDir}",
+                          "-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release"
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' }
+    }
+    packagingOptions {
+        // game modules are symlinked from the native lib dir, so they must be real files
+        jniLibs { useLegacyPackaging = true }
+    }
+    signingConfigs {
+        // fixed key: every build is signed the same, so a new APK installs over the old one
+        wolfcore {
+            storeFile file('wolfcore.keystore')
+            storePassword 'wolfcore'
+            keyAlias 'wolfcore'
+            keyPassword 'wolfcore'
+        }
+    }
+    buildTypes {
+        release { signingConfig signingConfigs.wolfcore; minifyEnabled false }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

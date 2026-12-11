@@ -1,0 +1,14 @@
+build/
+.gradle/
+.cxx/
+local.properties
+.idea/
+*.iml
+*.apk
+*.aab
+.DS_Store
+3rdparty/
+android/app/src/main/java/org/
+android/app/src/main/assets/coop/
+*.log
+android/app/src/main/cpp/sources_*.cmake

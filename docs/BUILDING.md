@@ -1,0 +1,59 @@
+# Building
+
+The repository does not contain the engine sources. The build fetches them at fixed versions, applies the Android changes from `scripts/` and compiles everything with the NDK.
+
+## With GitHub Actions (recommended)
+
+Push to `main` (or run the **Build APK** workflow by hand). The APK is attached to the run as `WolfCore-Engine-<version>.apk`.
+
+To publish a release, make sure `VERSION` and `CHANGELOG.md` are up to date, then push a tag that matches the version:
+
+```
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+The workflow checks that the tag equals `v` + the content of `VERSION`, builds the APK and creates a GitHub release (marked as pre-release while the version is `0.x`). The release notes are the matching section of `CHANGELOG.md`.
+
+## Pinned versions
+
+| Component | Version | Set in |
+|---|---|---|
+| rtcwcoop | commit `4bd1b6a46e7ea5a5a3a6019deba2fae2bc4b46c5` | `RTCW_REF` |
+| iortcw (SP and MP) | commit `438e7d413b5f7277187c35b032eb0ef9093ae778` | `IORTCW_REF` |
+| SDL2 | `release-2.30.9` | `SDL_REF` |
+| OpenAL Soft | `1.23.1` | `OPENAL_REF` |
+| Android NDK | `26.1.10909125` | `NDK_VERSION` |
+| CMake | `3.22.1` | `app/build.gradle` |
+| Gradle / AGP | 8.7 / 8.5.2 | workflow, `android/build.gradle` |
+
+All are in `.github/workflows/build.yml`. Patches in `scripts/patch_engine.py` look for exact text in the engine sources and stop the build if it is missing, so after changing a ref you will see right away which patch needs an update.
+
+## By hand
+
+You need JDK 17, the Android SDK (platform 34, build-tools 34.0.0), NDK 26.1.10909125, CMake 3.22.1, Gradle 8.7 and Python 3.
+
+The layout is the same as in the workflow: the rtcwcoop checkout is the working directory, the other sources live in `3rdparty/` and this repository in `touch/`.
+
+```bash
+git clone https://github.com/rtcwcoop/rtcwcoop.git work && cd work
+git checkout 4bd1b6a46e7ea5a5a3a6019deba2fae2bc4b46c5
+git clone https://github.com/iortcw/iortcw.git 3rdparty/iortcw
+git -C 3rdparty/iortcw checkout 438e7d413b5f7277187c35b032eb0ef9093ae778
+git clone --depth 1 --branch release-2.30.9 https://github.com/libsdl-org/SDL.git 3rdparty/SDL
+git clone --depth 1 --branch 1.23.1 https://github.com/kcat/openal-soft.git 3rdparty/openal-soft
+git clone <this repository> touch
+
+python3 touch/scripts/prepare.py . touch 3rdparty/iortcw
+gradle -p touch/android assembleRelease \
+  -PrtcwcoopDir="$PWD" -PiortcwDir="$PWD/3rdparty/iortcw" \
+  -Psdl2Dir="$PWD/3rdparty/SDL" -PopenalDir="$PWD/3rdparty/openal-soft"
+```
+
+The APK ends up in `touch/android/app/build/outputs/apk/release/`.
+
+`prepare.py` writes generated files into the working tree (`sources_*.cmake`, the SDL Java glue under `app/src/main/java/org`, the co-op pack under `app/src/main/assets/coop`). They are listed in `.gitignore` and must not be committed.
+
+## Signing
+
+`android/app/wolfcore.keystore` is a fixed key that is committed on purpose, so that every build is signed the same and a new APK installs over the old one. It is not a secret and it is not meant for store releases. If you publish your own fork, generate your own key.

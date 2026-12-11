@@ -1,0 +1,37 @@
+name: Bug report
+description: Something does not work
+labels: [bug]
+body:
+  - type: dropdown
+    id: game
+    attributes:
+      label: Game
+      options: [Single Player, Multiplayer, Co-op, The app itself]
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone and Android version
+      placeholder: "Example: Redmi Note 11, Android 13"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: "0.1.0 (Settings, bottom of the list)"
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you got. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: engine.log
+      description: Attach the file from `/storage/emulated/0/.RTCW/engine.log`, or paste the lines around the problem (for a crash, the lines starting with `WCCRASH`).

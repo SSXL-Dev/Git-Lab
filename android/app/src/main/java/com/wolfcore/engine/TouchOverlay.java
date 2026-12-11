@@ -1,0 +1,566 @@
+package com.wolfcore.engine;
+
+import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.DashPathEffect;
+import android.graphics.Paint;
+import android.util.SparseArray;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+
+import org.libsdl.app.SDLActivity;
+
+/**
+ * On-screen controls drawn over the SDL surface.
+ *   stick   : floating (or fixed) joystick   -> W A S D
+ *   look    : drag anywhere else             -> mouse look (relative motion)
+ *   buttons : fire, jump, duck, use, reload, run, lean, weapon alt/prev/next, menu
+ * Every element can be moved, resized or hidden in the layout editor (in-game, MainActivity),
+ * which uses this same view in edit mode. In game it is only visible during gameplay; in menus
+ * touches go straight to SDL (SDL turns them into mouse clicks).
+ */
+final class TouchOverlay extends View {
+
+    /** One element of the layout. rx/ry are dp offsets of its center; negative = from the right/bottom edge. */
+    static final class El {
+        final String id, label; final float r; final int key;   // key: Android keycode, -1 mouse1, -2 joystick
+        final float defX, defY;
+        float rx, ry, scale = 1f; boolean visible = true;
+        boolean down; int pointer = -1;
+        El(String id, String label, float x, float y, float r, int key) {
+            this.id = id; this.label = label; this.defX = x; this.defY = y; this.r = r; this.key = key;
+            rx = x; ry = y;
+        }
+        void reset() { rx = defX; ry = defY; scale = 1f; visible = true; }
+    }
+
+    /** The buttons of one game. Every game (SP, MP, Co-op) has its own set and its own saved layout. */
+    static El[] defaults(String game) {
+        java.util.ArrayList<El> l = new java.util.ArrayList<>();
+        // Right thumb: the fire button with the others on an arc around it. The whole middle and the
+        // upper right stay free, because dragging anywhere that is not a button looks around.
+        l.add(new El("stick",  "MOVE",    110, -105, 60, -2));
+        l.add(new El("fire",   "FIRE",   -100, -100, 52, -1));
+        l.add(new El("jump",   "JUMP",   -195,  -60, 34, KeyEvent.KEYCODE_SPACE));
+        l.add(new El("duck",   "DUCK",   -205, -140, 30, KeyEvent.KEYCODE_C));
+        l.add(new El("use",    "USE",     -95, -200, 32, KeyEvent.KEYCODE_E));
+        l.add(new El("reload", "RELOAD", -170, -215, 28, KeyEvent.KEYCODE_R));
+        l.add(new El("run",    "RUN",    -290,  -95, 28, KeyEvent.KEYCODE_SHIFT_LEFT));
+        l.add(new El("alt",    "ALT",    -265, -190, 24, KeyEvent.KEYCODE_G));
+        l.add(new El("prev",   "<",       -40, -290, 22, KeyEvent.KEYCODE_LEFT_BRACKET));
+        l.add(new El("next",   ">",       -40, -345, 22, KeyEvent.KEYCODE_RIGHT_BRACKET));
+        // left thumb: lean above the stick
+        l.add(new El("leanl",  "\u25C1",    45, -235, 24, KeyEvent.KEYCODE_Q));
+        l.add(new El("leanr",  "\u25B7",   125, -235, 24, KeyEvent.KEYCODE_X));
+        if ("sp".equals(game)) {
+            // campaign: kick, binoculars / zoom, objectives
+            l.add(new El("kick",   "Kick",    40, 50, 22, KeyEvent.KEYCODE_F));
+            l.add(new El("zoom",   "Zoom",   100, 50, 22, KeyEvent.KEYCODE_Z));
+            l.add(new El("scores", "Goals",  160, 50, 22, KeyEvent.KEYCODE_TAB));
+            l.add(new El("save",   "Save",    40, 105, 22, KeyEvent.KEYCODE_F5));    // savegame quicksave
+            l.add(new El("load",   "Load",   100, 105, 22, KeyEvent.KEYCODE_F9));    // loadgame quicksave
+        } else {
+            // online and co-op: scoreboard, chat, zoom, kick
+            l.add(new El("scores", "Score",   40, 50, 22, KeyEvent.KEYCODE_TAB));
+            l.add(new El("chat",   "Chat",   100, 50, 22, KeyEvent.KEYCODE_T));
+            l.add(new El("zoom",   "Zoom",   160, 50, 22, KeyEvent.KEYCODE_Z));
+            l.add(new El("kick",   "Kick",   220, 50, 22, KeyEvent.KEYCODE_F));
+        }
+        return l.toArray(new El[0]);
+    }
+
+    // -------------------------------------------------------------- saved layout (one file per game)
+    /** .RTCW/config/<main|coopmain>/touch_<game>.layout, next to the engine's own config. */
+    static java.io.File layoutFile(Context c, String game) {
+        return new java.io.File(new java.io.File(ConfigSync.root(c), GameFiles.dirOf(game)), "touch_" + game + ".layout");
+    }
+
+    private static String encode(El[] els) {
+        StringBuilder sb = new StringBuilder("#v2\n");
+        for (El e : els)
+            sb.append(e.id).append(':').append(e.rx).append(':').append(e.ry).append(':')
+              .append(e.scale).append(':').append(e.visible ? 1 : 0).append('\n');
+        return sb.toString();
+    }
+
+    private static void apply(String s, El[] els) {
+        for (String part : s.split("[;\\n]")) {
+            String[] f = part.trim().split(":");
+            if (f.length < 5) continue;
+            for (El e : els) if (e.id.equals(f[0])) {
+                try {
+                    e.rx = Float.parseFloat(f[1]); e.ry = Float.parseFloat(f[2]);
+                    e.scale = Float.parseFloat(f[3]); e.visible = "1".equals(f[4]);
+                } catch (NumberFormatException ignored) { }
+            }
+        }
+    }
+
+    /** Reads this game's layout. A missing file (deleted, first start) is created with the defaults of the game. */
+    static void load(Context c, String game, El[] els) {
+        String s = null;
+        boolean files = false;
+        try {
+            files = GameFiles.hasStorageAccess(c);
+            if (files) {
+                java.io.File f = layoutFile(c, game);
+                if (f.isFile()) s = new String(java.nio.file.Files.readAllBytes(f.toPath()), "UTF-8");
+            }
+        } catch (Throwable ignored) { }
+        if (s != null && !s.startsWith("#v2")) s = null;     // layout of an older arrangement: start from the new defaults
+        if (s == null || s.trim().isEmpty()) {
+            // no file: with storage access that means "deleted / first start" -> the game's defaults are written;
+            // without storage access the copy kept inside the app is used
+            s = files ? "" : Prefs.layout(c, game);
+            if (!s.isEmpty() && !s.startsWith("#v2")) s = "";
+            if (s.isEmpty()) { persist(c, game, els); return; }
+        }
+        apply(s, els);
+    }
+
+    static void persist(Context c, String game, El[] els) {
+        String s = encode(els);
+        Prefs.setLayout(c, game, s);
+        try {
+            if (!GameFiles.hasStorageAccess(c)) return;
+            java.io.File f = layoutFile(c, game);
+            f.getParentFile().mkdirs();
+            try (java.io.FileOutputStream os = new java.io.FileOutputStream(f)) { os.write(s.getBytes("UTF-8")); }
+        } catch (Throwable ignored) { }
+    }
+
+    /** Back to the default buttons of this game (also removes the saved file). */
+    static void resetLayout(Context c, String game) {
+        Prefs.setLayout(c, game, "");
+        try { layoutFile(c, game).delete(); } catch (Throwable ignored) { }
+    }
+
+    interface Listener { void onSelect(El e); }
+
+    private final float dp;
+    private float sizeK, lookScale;
+    private float alphaK;
+    private boolean gameplay, haptics = true;
+    private final int accent;
+    private final boolean fixedStick, invertY;
+    private boolean edit;
+    private final String game;
+    private final El[] els;
+    private El stick, selected;
+    private Listener listener;
+
+    private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint text = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    // pointer id -> role
+    private static final int ROLE_STICK = 1, ROLE_LOOK = 2, ROLE_BTN = 3, ROLE_DRAG = 4;
+    private final SparseArray<Integer> roles = new SparseArray<>();
+    private final SparseArray<float[]> last = new SparseArray<>();
+    private int stickPointer = -1;
+    private float stickX, stickY, stickDX, stickDY;
+    private int mouseState;                         // mouse buttons currently held (bit 0 = left)
+    private final boolean[] wasd = new boolean[4]; // W A S D
+    private static final int[] WASD_KEYS = {
+        KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_D };
+
+    TouchOverlay(Context c, String game) { this(c, game, false); }
+
+    /** Re-reads the saved layout (after the editor was used in game). */
+    void reloadLayout() {
+        load(getContext(), game, els);
+        for (El e : els) if (e.key == -2) stick = e;
+        invalidate();
+    }
+
+    /** Saves the buttons of this game. */
+    void persist() { persist(getContext(), game, els); }
+
+    TouchOverlay(Context c, String game, boolean edit) {
+        super(c);
+        this.game = game;
+        this.els = defaults(game);
+        this.edit = edit;
+        dp = c.getResources().getDisplayMetrics().density;
+        sizeK = Prefs.touchSize(c) / 100f;
+        lookScale = 1.6f * Prefs.touchLook(c) / 100f;
+        alphaK = edit ? 1f : Prefs.touchOpacity(c) / 100f;
+        accent = Ui.theme(c).acc;
+        fixedStick = Prefs.fixedStick(c);
+        haptics = Prefs.haptics(c);
+        invertY = Prefs.invertY(c);
+        load(c, game, els);
+        for (El e : els) if (e.key == -2) stick = e;
+        line.setStyle(Paint.Style.STROKE);
+        line.setStrokeWidth(1.6f * dp);
+        text.setTextAlign(Paint.Align.CENTER);
+        text.setTypeface(android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD));
+        setWillNotDraw(false);
+    }
+
+    void setListener(Listener l) { this.listener = l; }
+    El[] elements() { return els; }
+    El selected() { return selected; }
+
+    void select(El e) { selected = e; if (listener != null) listener.onSelect(e); invalidate(); }
+
+    void setGameplay(boolean game) {
+        if (gameplay == game) return;
+        gameplay = game;
+        menuPressed = null;
+        releaseAll();
+        invalidate();
+    }
+
+    /** Edit mode (in game): the buttons can be dragged, resized or hidden over the live game. */
+    void setEditMode(boolean on) {
+        if (edit == on) return;
+        if (on) releaseAll();
+        edit = on;
+        alphaK = on ? 1f : Prefs.touchOpacity(getContext()) / 100f;
+        if (!on) persist();
+        select(null);
+        roles.clear(); last.clear();
+        invalidate();
+    }
+
+    boolean isEditing() { return edit; }
+    /** Live change from the editor (percent). */
+    void setSizePercent(int p) { sizeK = p / 100f; invalidate(); }
+    void setLookPercent(int p) { lookScale = 1.6f * p / 100f; }
+
+    @Override
+    protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        // in edit mode the screen edges must not trigger the system Back gesture
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            setSystemGestureExclusionRects(java.util.Collections.singletonList(new android.graphics.Rect(0, 0, r - l, b - t)));
+        }
+    }
+
+    /** In menus only MENU (back) stays on screen. */
+    private boolean menuButton(El e) { return e.id.equals("menu"); }
+
+    private float rad(El e) { return e.r * e.scale * sizeK * dp; }
+    private float bx(El e) { return e.rx < 0 ? getWidth()  + e.rx * dp : e.rx * dp; }
+    private float by(El e) { return e.ry < 0 ? getHeight() + e.ry * dp : e.ry * dp; }
+
+    private El hit(float x, float y) {
+        for (int i = els.length - 1; i >= 0; i--) {
+            El e = els[i];
+            if (!edit && (!e.visible || e.key == -2)) continue;
+            float dx = x - bx(e), dy = y - by(e), r = rad(e) + 8 * dp;
+            if (dx * dx + dy * dy <= r * r) return e;
+        }
+        return null;
+    }
+
+    private void press(El b, boolean down) {
+        if (b.down == down) return;
+        b.down = down;
+        if (down && haptics) performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+        if (b.key == -1) {
+            mouseState = down ? 1 : 0;
+            // SDL wants the whole button state: 1 = left held, 0 = nothing held
+            SDLActivity.onNativeMouse(mouseState, down ? MotionEvent.ACTION_DOWN : MotionEvent.ACTION_UP, 0, 0, true);
+        } else if (down) {
+            SDLActivity.onNativeKeyDown(b.key);
+        } else {
+            SDLActivity.onNativeKeyUp(b.key);
+        }
+    }
+
+    private void setWasd(int i, boolean on) {
+        if (wasd[i] == on) return;
+        wasd[i] = on;
+        if (on) SDLActivity.onNativeKeyDown(WASD_KEYS[i]); else SDLActivity.onNativeKeyUp(WASD_KEYS[i]);
+    }
+
+    private void releaseAll() {
+        if (edit) return;
+        if (mouseState != 0) { mouseState = 0; SDLActivity.onNativeMouse(0, MotionEvent.ACTION_UP, 0, 0, true); }
+        for (El b : els) if (b.key != -2) { press(b, false); b.pointer = -1; }
+        MainActivity.axis(0f, 0f);
+        for (int i = 0; i < 4; i++) setWasd(i, false);
+        roles.clear(); last.clear(); stickPointer = -1; stickDX = stickDY = 0;
+        postInvalidate();
+    }
+
+    // ---------------------------------------------------------------- layout editor
+    private boolean editTouch(MotionEvent e) {
+        int action = e.getActionMasked();
+        float x = e.getX(), y = e.getY();
+        if (action == MotionEvent.ACTION_DOWN) {
+            El h = hit(x, y);
+            select(h);
+            if (h != null) roles.put(0, ROLE_DRAG);
+        } else if (action == MotionEvent.ACTION_MOVE && selected != null && roles.get(0) != null) {
+            float r = rad(selected);
+            float cx = Math.max(r, Math.min(getWidth() - r, x));
+            float cy = Math.max(r, Math.min(getHeight() - r, y));
+            selected.rx = cx < getWidth() / 2f ? cx / dp : (cx - getWidth()) / dp;
+            selected.ry = cy < getHeight() / 2f ? cy / dp : (cy - getHeight()) / dp;
+            if (selected.rx == 0) selected.rx = 0.01f;
+            if (selected.ry == 0) selected.ry = 0.01f;
+            invalidate();
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            roles.clear();
+            persist();
+        }
+        return true;
+    }
+
+    private El menuPressed;
+
+    /** Menus: the cursor goes exactly where the finger is, a tap is a click. */
+    private boolean menuTouch(MotionEvent e) {
+        int action = e.getActionMasked();
+        float x = e.getX(), y = e.getY();
+        if (action == MotionEvent.ACTION_DOWN) {
+            El h = null;
+            for (El b : els) if (menuButton(b) && b.visible) {
+                float dx = x - bx(b), dy = y - by(b), r = rad(b) + 8 * dp;
+                if (dx * dx + dy * dy <= r * r) h = b;
+            }
+            if (h != null) { menuPressed = h; press(h, true); return true; }
+            MainActivity.uiMouse(x, y, getWidth(), getHeight());
+            SDLActivity.onNativeMouse(1, MotionEvent.ACTION_DOWN, 0, 0, true);
+            mouseState = 1;
+        } else if (action == MotionEvent.ACTION_MOVE) {
+            if (menuPressed == null) MainActivity.uiMouse(x, y, getWidth(), getHeight());
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            if (menuPressed != null) { press(menuPressed, false); menuPressed = null; }
+            else { SDLActivity.onNativeMouse(0, MotionEvent.ACTION_UP, 0, 0, true); mouseState = 0; }
+        }
+        return true;
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent e) {
+        if (edit) return editTouch(e);
+        if (!gameplay) return menuTouch(e);
+        int action = e.getActionMasked();
+        int idx = e.getActionIndex();
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN: {
+                int id = e.getPointerId(idx);
+                float x = e.getX(idx), y = e.getY(idx);
+                El b = hit(x, y);
+                if (b != null) {
+                    roles.put(id, ROLE_BTN); b.pointer = id; press(b, true);
+                    last.put(id, new float[]{x, y, 0});
+                } else if (stickPointer < 0 && stickStarts(x, y)) {
+                    roles.put(id, ROLE_STICK); stickPointer = id;
+                    if (fixedStick) { stickX = bx(stick); stickY = by(stick); }
+                    else { stickX = x; stickY = y; }
+                    stickDX = stickDY = 0;
+                    updateStick(x, y);
+                } else {
+                    roles.put(id, ROLE_LOOK); last.put(id, new float[]{x, y});
+                }
+                break;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    int id = e.getPointerId(i);
+                    Integer role = roles.get(id);
+                    if (role == null) continue;
+                    float x = e.getX(i), y = e.getY(i);
+                    if (role == ROLE_STICK) {
+                        updateStick(x, y);
+                    } else if (role == ROLE_BTN) {
+                        // drag from a held button (FIRE...) still turns the view, like in Xash3D
+                        float[] p = last.get(id);
+                        if (p != null) {
+                            if (p[2] == 0 && Math.hypot(x - p[0], y - p[1]) > 10 * dp) { p[2] = 1; p[0] = x; p[1] = y; }
+                            else if (p[2] == 1) {
+                                float dy = (y - p[1]) * lookScale * (invertY ? -1f : 1f);
+                                SDLActivity.onNativeMouse(mouseState, MotionEvent.ACTION_MOVE,
+                                        (x - p[0]) * lookScale, dy, true);
+                                p[0] = x; p[1] = y;
+                            }
+                        }
+                    } else if (role == ROLE_LOOK) {
+                        float[] p = last.get(id);
+                        if (p != null) {
+                            float dy = (y - p[1]) * lookScale * (invertY ? -1f : 1f);
+                            // pass the held buttons: a state of 0 here would release FIRE while looking
+                            SDLActivity.onNativeMouse(mouseState, MotionEvent.ACTION_MOVE,
+                                    (x - p[0]) * lookScale, dy, true);
+                            p[0] = x; p[1] = y;
+                        }
+                    }
+                }
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+            case MotionEvent.ACTION_CANCEL: {
+                int id = e.getPointerId(idx);
+                Integer role = roles.get(id);
+                if (action == MotionEvent.ACTION_CANCEL) { releaseAll(); break; }
+                if (role != null) {
+                    if (role == ROLE_BTN) {
+                        for (El b : els) if (b.pointer == id) { press(b, false); b.pointer = -1; }
+                    } else if (role == ROLE_STICK) {
+                        stickPointer = -1; stickDX = stickDY = 0;
+                        MainActivity.axis(0f, 0f);
+                        for (int i = 0; i < 4; i++) setWasd(i, false);
+                    }
+                    roles.remove(id); last.remove(id);
+                }
+                break;
+            }
+        }
+        invalidate();
+        return true;
+    }
+
+    private boolean stickStarts(float x, float y) {
+        if (!stick.visible) return false;
+        if (fixedStick) {
+            float dx = x - bx(stick), dy = y - by(stick), r = rad(stick) * 1.5f;
+            return dx * dx + dy * dy <= r * r;
+        }
+        return x < getWidth() * 0.4f;
+    }
+
+    private void updateStick(float x, float y) {
+        float max = rad(stick);
+        float dx = x - stickX, dy = y - stickY;
+        float len = (float) Math.hypot(dx, dy);
+        if (len > max) { dx *= max / len; dy *= max / len; }
+        stickDX = dx; stickDY = dy;
+        // analog: the further the stick is pushed, the faster the player moves
+        float m = Math.min(1f, len / max);
+        float dead = 0.10f;
+        float mm = m < dead ? 0f : (m - dead) / (1f - dead);
+        float fwd = len > 0 ? -(dy / Math.max(len, 0.001f)) * mm : 0f;
+        float side = len > 0 ? (dx / Math.max(len, 0.001f)) * mm : 0f;
+        if (MainActivity.axis(fwd, side)) {
+            for (int i = 0; i < 4; i++) setWasd(i, false);
+            return;
+        }
+        // no analog support in this engine build: the old four keys
+        float t = 0.35f * max;
+        setWasd(0, dy < -t); setWasd(2, dy > t);
+        setWasd(1, dx < -t); setWasd(3, dx > t);
+    }
+
+    // ---------------------------------------------------------------- drawing
+    /** color with its alpha scaled by the opacity setting */
+    private int a(int color) {
+        int al = Math.min(255, Math.round(((color >>> 24) & 0xFF) * alphaK));
+        return (al << 24) | (color & 0x00FFFFFF);
+    }
+
+    @Override
+    protected void onDraw(Canvas c) {
+        int acc = accent & 0x00FFFFFF;
+        for (El b : els) {
+            if (!edit && !b.visible) continue;
+            if (!edit && !gameplay && !menuButton(b)) continue;
+            float x = bx(b), y = by(b), r = rad(b);
+            if (b.key == -2) { drawStick(c, b, x, y, r); }
+            else if (drawSkin(c, b, x, y, r)) { /* drawn from the button pack */ }
+            else {
+                fill.setColor(b.down ? a(0xCC000000 | acc) : a(0x66000000));
+                line.setColor(b.down ? a(0xFFFFFFFF) : a(0xCCFFFFFF));
+                line.setPathEffect(null);
+                c.drawCircle(x, y, r, fill);
+                c.drawCircle(x, y, r, line);
+                if (b.key == -1) {                        // FIRE: crosshair
+                    line.setColor(b.down ? a(0xFFFFFFFF) : a(0xFF000000 | acc));
+                    c.drawCircle(x, y, r * 0.42f, line);
+                    float t0 = r * 0.42f, t1 = r * 0.72f;
+                    c.drawLine(x - t1, y, x - t0, y, line); c.drawLine(x + t0, y, x + t1, y, line);
+                    c.drawLine(x, y - t1, x, y - t0, line); c.drawLine(x, y + t0, x, y + t1, line);
+                } else {
+                    String lab = b.label.equals("JUMP") ? "▲" : b.label.equals("DUCK") ? "▼" : b.label;
+                    text.setColor(a(0xFFFFFFFF));
+                    text.setTextSize(Math.max(9, Math.min(15, r / dp * (lab.length() > 3 ? 0.34f : 0.5f))) * dp);
+                    c.drawText(lab, x, y + text.getTextSize() * 0.35f, text);
+                }
+            }
+            if (edit) {
+                if (!b.visible) {                          // hidden: dashed and dimmed
+                    fill.setColor(0x99000000);
+                    c.drawCircle(x, y, r, fill);
+                    line.setColor(0xAAFFFFFF);
+                    line.setPathEffect(new DashPathEffect(new float[]{8 * dp, 6 * dp}, 0));
+                    c.drawCircle(x, y, r, line);
+                    line.setPathEffect(null);
+                }
+                if (b == selected) {
+                    line.setColor(0xFF000000 | acc);
+                    line.setStrokeWidth(3 * dp);
+                    c.drawCircle(x, y, r + 5 * dp, line);
+                    line.setStrokeWidth(1.6f * dp);
+                }
+            }
+        }
+    }
+
+    private static final java.util.HashMap<String, String> SKIN = new java.util.HashMap<>();
+    static {
+        SKIN.put("fire", "shoot"); SKIN.put("jump", "jump"); SKIN.put("duck", "tduck"); SKIN.put("use", "use");
+        SKIN.put("reload", "reload"); SKIN.put("run", "run"); SKIN.put("leanl", "lean_l"); SKIN.put("leanr", "lean_r");
+        SKIN.put("alt", "grenade"); SKIN.put("prev", "prev_weap"); SKIN.put("next", "next_weap");
+        SKIN.put("menu", "menu");
+    }
+    private final java.util.HashMap<String, android.graphics.Bitmap> skins = new java.util.HashMap<>();
+    private final Paint skinPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
+    private android.graphics.Bitmap skin(String id) {
+        if (skins.containsKey(id)) return skins.get(id);
+        android.graphics.Bitmap bm = null;
+        String f = SKIN.get(id);
+        if (f != null) {
+            try (java.io.InputStream in = getContext().getAssets().open("touch/touch_" + f + ".png")) {
+                bm = android.graphics.BitmapFactory.decodeStream(in);
+            } catch (Throwable ignored) { }
+        }
+        skins.put(id, bm);
+        return bm;
+    }
+
+    /** Draws the button from the PNG pack (pressed = accent glow). False: no image, use the plain circle. */
+    private boolean drawSkin(Canvas c, El b, float x, float y, float r) {
+        android.graphics.Bitmap bm = skin(b.id);
+        if (bm == null) return false;
+        android.graphics.RectF dst = new android.graphics.RectF(x - r, y - r, x + r, y + r);
+        skinPaint.setAlpha(Math.round(255 * (b.down ? 1f : 0.85f) * alphaK));
+        c.drawBitmap(bm, null, dst, skinPaint);
+        if (b.down) {
+            fill.setColor(a(0x88000000 | (accent & 0x00FFFFFF)));
+            c.drawCircle(x, y, r * 0.96f, fill);
+        }
+        return true;
+    }
+
+    private void drawStick(Canvas c, El b, float x, float y, float r) {
+        int acc = accent & 0x00FFFFFF;
+        if (stickPointer >= 0) {
+            fill.setColor(a(0x30FFFFFF)); line.setColor(a(0x99FFFFFF));
+            c.drawCircle(stickX, stickY, r, fill);
+            c.drawCircle(stickX, stickY, r, line);
+            fill.setColor(a(0xCC000000 | acc));
+            c.drawCircle(stickX + stickDX, stickY + stickDY, r * 0.42f, fill);
+        } else {
+            // idle: faint ring where the stick is (fixed) or appears (floating)
+            fill.setColor(a(edit ? 0x33FFFFFF : 0x18FFFFFF)); line.setColor(a(edit ? 0x99FFFFFF : 0x44FFFFFF));
+            line.setPathEffect(null);
+            c.drawCircle(x, y, r, fill);
+            c.drawCircle(x, y, r, line);
+            fill.setColor(a(0x30FFFFFF));
+            c.drawCircle(x, y, r * 0.38f, fill);
+            if (edit) {
+                text.setColor(0xFFFFFFFF);
+                text.setTextSize(11 * dp);
+                c.drawText("MOVE", x, y + r * 0.8f, text);
+            }
+        }
+    }
+}

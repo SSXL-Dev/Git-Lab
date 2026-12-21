@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# WolfCore Engine for Linux: opens the launcher window, or starts a game directly.
+#
+#   ./WolfCore-Engine               open the launcher window
+#   ./WolfCore-Engine sp|mp|coop    start single player, multiplayer or co-op (extra arguments go to the engine)
+ROOT="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+cd "$ROOT" || exit 1
+export WOLFCORE_DIR="$ROOT"
+
+# bin/ holds the engines and, as a fallback, SDL2 and OpenAL; the fallbacks are used only when the system has none
+LIBS="$ROOT/bin"
+if ! ldconfig -p 2>/dev/null | grep -q 'libSDL2-2.0.so.0'; then LIBS="$ROOT/bin/sdl2:$LIBS"; fi
+if ! ldconfig -p 2>/dev/null | grep -q 'libopenal.so.1'; then LIBS="$ROOT/bin/openal:$LIBS"; fi
+export LD_LIBRARY_PATH="$LIBS:${LD_LIBRARY_PATH:-}"
+
+has_file() { find "$1" -maxdepth 1 -iname "$2" 2>/dev/null | grep -q .; }
+
+# if the main or coopmain folder was replaced by another copy, put the game libraries back
+restore_libs() {
+  mkdir -p main coopmain
+  for d in main coopmain; do
+    for f in bin/backup/$d/*; do
+      if [ -e "$f" ] && [ ! -e "$d/$(basename "$f")" ]; then cp "$f" "$d/"; fi
+    done
+  done
+  chmod +x main/*.so coopmain/*.so 2>/dev/null
+}
+
+game="$1"
+if [ -z "$game" ]; then
+  if command -v python3 >/dev/null && python3 -c "import gi; gi.require_version('Gtk','3.0'); from gi.repository import Gtk" 2>/dev/null; then
+    exec python3 "$ROOT/platform/launcher.py"
+  fi
+  echo "The launcher window needs python3-gi (sudo apt install python3-gi gir1.2-gtk-3.0)."
+  echo "You can start a game directly:  ./WolfCore-Engine sp    ./WolfCore-Engine mp    ./WolfCore-Engine coop"
+  exit 1
+fi
+shift
+
+pure=()
+case "$game" in
+  sp)   exe="$(ls bin/iowolfsp.* 2>/dev/null | head -1)"; need="pak0.pk3" ;;
+  mp)   exe="$(ls bin/iowolfmp.* 2>/dev/null | head -1)"; need="mp_pak0.pk3"; pure=(+set sv_pure 0) ;;
+  coop) exe="$(ls bin/rtcwcoop.* 2>/dev/null | head -1)"; need="pak0.pk3"; pure=(+set sv_pure 0) ;;
+  *) echo "Unknown game '$game'. Use sp, mp or coop."; exit 2 ;;
+esac
+[ -n "$exe" ] || { echo "Engine for '$game' not found in $ROOT/bin"; exit 1; }
+if ! has_file main "$need"; then
+  echo "Missing $need in $ROOT/main. Copy your own RTCW game files into that folder."
+  exit 3
+fi
+restore_libs
+chmod +x "$exe" 2>/dev/null
+# sv_pure 0: the game libraries are loaded from the folder, not from a signed pk3 (the same as the Android app),
+# otherwise a game you host answers "Unpure client detected. Invalid .PK3 files referenced!"
+exec "./$exe" +set fs_basepath "$ROOT" "${pure[@]}" "$@"

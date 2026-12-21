@@ -1,0 +1,111 @@
+// WolfCore Engine launcher: one UI for every system.
+import { ScrollView } from "std-widgets.slint";
+
+export global Theme {
+    out property <color> bg: #000000;
+    out property <color> card: #0d141b;
+    out property <color> field: #18212a;
+    out property <color> line: #2c3844;
+    out property <color> text: #f5f9fc;
+    out property <color> sub: #a3b1bf;
+    out property <color> accent: #a78bfa;
+}
+
+export struct Game { key: string, name: string, sub: string, need: string, ready: bool, color: color, art: image }
+
+component Card inherits Rectangle {
+    background: Theme.card;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 24px;
+}
+
+component Label inherits Text { color: Theme.text; font-size: 14px; overflow: elide; }
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <color> tint: Theme.accent;
+    callback clicked;
+    height: 48px;
+    width: 128px;
+    border-radius: 24px;
+    background: touch.pressed ? tint.darker(20%) : touch.has-hover ? tint.brighter(12%) : tint;
+    HorizontalLayout {
+        alignment: center;
+        spacing: 8px;
+        Image { source: @image-url("art/ic_play_dark.png"); width: 18px; }
+        Text { text: label; color: #120b24; font-size: 16px; font-weight: 700; vertical-alignment: center; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+}
+
+export component App inherits Window {
+    title: "WolfCore Engine";
+    preferred-width: 900px;
+    preferred-height: 720px;
+    min-width: 360px;
+    min-height: 480px;
+    background: Theme.bg;
+
+    in property <[Game]> games;
+    in property <string> data-folder;
+    in property <bool> data-ready;
+    in property <string> status;
+    callback play(string);
+
+    ScrollView {
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            alignment: start;
+
+            HorizontalLayout {
+                spacing: 16px;
+                Image { source: @image-url("art/app_icon.png"); width: 70px; height: 70px; }
+                VerticalLayout {
+                    alignment: center;
+                    Label { text: "WolfCore Engine"; font-size: 32px; }
+                    Label { text: "Return to Castle Wolfenstein"; color: Theme.sub; }
+                }
+            }
+
+            Card {
+                HorizontalLayout {
+                    padding: 18px;
+                    spacing: 16px;
+                    Image { source: @image-url("art/ic_folder_acc.png"); width: 26px; height: 26px; y: (parent.height - self.height) / 2; }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        Label { text: "Game data folder"; font-size: 17px; font-weight: 700; }
+                        Label { text: data-folder; color: Theme.sub; }
+                    }
+                    Label { text: data-ready ? "Ready" : "Missing"; color: data-ready ? #4ade80 : #ef6a5e; font-weight: 700; vertical-alignment: center; }
+                }
+            }
+
+            Label { text: "GAMES"; color: Theme.sub; font-size: 12px; font-weight: 700; letter-spacing: 2px; }
+
+            for game in games: Card {
+                HorizontalLayout {
+                    padding: 18px;
+                    spacing: 16px;
+                    Image { source: game.art; width: 88px; height: 88px; }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 4px;
+                        horizontal-stretch: 1;
+                        Label { text: game.name; font-size: 21px; font-weight: 700; }
+                        Label { text: game.sub; color: Theme.sub; }
+                        Label { text: game.ready ? "READY" : "NEEDS " + game.need; color: game.ready ? #4ade80 : #ef6a5e; font-size: 12px; font-weight: 700; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Pill { label: "Play"; tint: game.color; clicked => { root.play(game.key); } }
+                    }
+                }
+            }
+
+            Label { text: status; color: Theme.sub; }
+        }
+    }
+}

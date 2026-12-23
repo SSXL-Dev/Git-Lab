@@ -1,0 +1,938 @@
+diff --git a/src/android/app/entry/Entry.cpp b/src/android/app/entry/Entry.cpp
+index 9d3a8da..de94c02 100644
+--- a/src/android/app/entry/Entry.cpp
++++ b/src/android/app/entry/Entry.cpp
+@@ -495,7 +495,7 @@ void StartCleo() {
+     cleo::hasMod = [](const char* name, const char* version) { return *version ? aml->HasModOfVersion(name, version) : aml->HasMod(name); };
+     cleo::onEnded = cleomenu::Ended;
+     if (!cleo::Init(dir, broke)) LOGE("CLEO: some of the game's script functions are missing, no script runs");
+-    else if (!cleo::Menu().empty()) connect::onScripts = cleomenu::Open;
++    else if (!cleo::Menu().empty()) ui::w::navScripts = true;
+     if (!told.empty()) aml->ShowToast(true, "%s", told.c_str());
+ }
+ 
+@@ -796,9 +796,14 @@ ON_MOD_LOAD() {
+     hostworld::waitsForPartners = missionwait::CanStartNow;
+     storysender::sideOwning = sidejobs::Owning;
+     sidejobs::onOwnerResync = storysender::ResendAll;
+-    connect::onSkins = skinsmenu::Open;
+-    connect::onAnims = animsmenu::Open;
+-    connect::onCheats = cheatsmenu::Open;
++    connect::onVehicles = cheatsmenu::OpenVehicles;
++    ui::w::onNavigate = [](int page) {
++        if (page == ui::w::NAV_SKINS) skinsmenu::Open();
++        else if (page == ui::w::NAV_ANIMS) animsmenu::Open();
++        else if (page == ui::w::NAV_CHEATS) cheatsmenu::Open();
++        else if (page == ui::w::NAV_SCRIPTS) cleomenu::Open();
++        else connect::Open();
++    };
+     connect::Install();
+     quit::onLeave = [] {
+         lobbyhost::Leave();
+diff --git a/src/android/pages/anims-menu/AnimsMenu.cpp b/src/android/pages/anims-menu/AnimsMenu.cpp
+index c55178d..13658a4 100644
+--- a/src/android/pages/anims-menu/AnimsMenu.cpp
++++ b/src/android/pages/anims-menu/AnimsMenu.cpp
+@@ -62,6 +62,7 @@ void Draw() {
+     float rowH = 80.0f * s;
+     ui::Rect(0, 0, SW, SH, 0x99000000);
+     float cy = Panel(x, y, W, H, TR("Анимации", "Animations"));
++    int go = NavBar(x, y, W, NAV_ANIMS, TR("Анимации", "Animations"));
+     float tw = (cw - (float)(anims::KINDS - 1) * 20 * s) / (float)anims::KINDS;
+     for (int k = 0; k < anims::KINDS; ++k)
+         if (Tab(cx + k * (tw + 20 * s), cy, tw, rowH, KindName(k), g_kind == k, 0.036f)) g_kind = k, g_page = g_sel[k] / (kColumns * kRows), g_tapRow = -1;
+@@ -101,7 +102,7 @@ void Draw() {
+ 
+     // the preview: a copy of CJ playing the chosen one (a pair with the nearest other player's), turned by a finger across it
+     float t = std::max(1.0f, s * 2);
+-    ui::Rect(px, cy, px + pv, cy + pv, 0xFF0C1117);
++    ui::Rect(px, cy, px + pv, cy + pv, 0xFF080E16);
+     if (void* tex = anims::PreviewTexture()) ui::Image(px, cy, px + pv, cy + pv, tex);
+     ui::Rect(px, cy, px + pv, cy + t, kSaLine), ui::Rect(px, cy + pv - t, px + pv, cy + pv, kSaLine);
+     ui::Rect(px, cy, px + t, cy + pv, kSaLine), ui::Rect(px + pv - t, cy, px + pv, cy + pv, kSaLine);
+@@ -118,7 +119,8 @@ void Draw() {
+     EndFrame();
+     // the player sees CJ play it (a pair: the other player is asked first)
+     if (play && chosen && anims::Play(*chosen, g_why)) g_why.clear(), closing = true;
+-    if (closing) Close();
++    if (closing || go >= 0) Close();
++    if (go >= 0 && onNavigate) onNavigate(go);
+ }
+ 
+ }  // namespace coop::animsmenu
+diff --git a/src/android/pages/cheats-menu/CheatsMenu.cpp b/src/android/pages/cheats-menu/CheatsMenu.cpp
+index 3621973..4ea3a00 100644
+--- a/src/android/pages/cheats-menu/CheatsMenu.cpp
++++ b/src/android/pages/cheats-menu/CheatsMenu.cpp
+@@ -131,7 +131,7 @@ const Row kRows[] = {
+ constexpr int kColumns = 3, kLines = 7;
+ 
+ bool g_open = false;
+-int g_kind = PLAYER, g_page = 0, g_before = VEHICLES;  // g_before: the tab the showroom goes back to
++int g_kind = PLAYER, g_page = 0;
+ const Row* g_applied = nullptr;  // tapped, its line once the game's update applied it
+ bool g_was = false;              // its switch before
+ std::string g_line;
+@@ -161,11 +161,17 @@ void Close() {
+ 
+ void Open() {
+     g_open = true;
++    if (g_kind == ALL_VEHICLES) g_kind = PLAYER;
+     g_line.clear();
+     g_applied = nullptr;
+     SetCapture(true);
+ }
+ 
++void OpenVehicles() {
++    Open();
++    g_kind = ALL_VEHICLES;
++}
++
+ void Draw() {
+     if (!g_open) return;
+     if (g_applied && !cheats::Pending()) {
+@@ -180,7 +186,7 @@ void Draw() {
+     if (g_kind == ALL_VEHICLES) {  // over the whole screen, its own way back
+         bool back = DrawShowroom(cheats::Blocked());
+         EndFrame();
+-        if (back) anims::PreviewHide(), g_kind = g_before;  // the vehicle goes out of memory with it (the pictures stay: KeptPicture)
++        if (back) Close();
+         return;
+     }
+     float SW = ui::ScreenW(), SH = ui::ScreenH(), s = SH / 1080.0f;
+@@ -189,17 +195,19 @@ void Draw() {
+     float rowH = 80.0f * s;
+     ui::Rect(0, 0, SW, SH, 0x99000000);
+     float cy = Panel(x, y, W, H, TR("Чит-коды", "Cheat codes"));
++    int go = NavBar(x, y, W, NAV_CHEATS, TR("Чит-коды", "Cheat codes"));
+     // each tab as wide as its name, the row filling the panel, the names smaller when they do not fit (30.11: "All
+     // vehicles" in an equal share ran over its neighbours)
+     float tabGap = 14 * s, tabPad = 28 * s, size = 0.032f, names = 0;
+-    for (int k = 0; k < KINDS; ++k) names += ui::TextWidth(KindName(k), size) + tabPad;
+-    float room = cw - (KINDS - 1) * tabGap, fill = names > 0 ? room / names : 1.0f;
++    for (int k = 0; k < KINDS; ++k)
++        if (k != ALL_VEHICLES) names += ui::TextWidth(KindName(k), size) + tabPad;
++    float room = cw - (KINDS - 2) * tabGap, fill = names > 0 ? room / names : 1.0f;
+     if (fill < 1.0f) size *= fill;
+     float tx = 0;
+     for (int k = 0; k < KINDS; ++k) {
++        if (k == ALL_VEHICLES) continue;
+         float tw = (ui::TextWidth(KindName(k), 0.032f) + tabPad) * fill;
+         if (Tab(cx + tx, cy, tw, rowH, KindName(k), g_kind == k, size) && k != g_kind) {
+-            if (k == ALL_VEHICLES) g_before = g_kind;
+             g_kind = k, g_page = 0;
+         }
+         tx += tw + tabGap;
+@@ -238,7 +246,8 @@ void Draw() {
+         g_applied = tapped;
+         cheats::Apply(tapped->here);
+     }
+-    if (closing) Close();
++    if (closing || go >= 0) Close();
++    if (go >= 0 && onNavigate) onNavigate(go);
+ }
+ 
+ }  // namespace coop::cheatsmenu
+diff --git a/src/android/pages/cheats-menu/CheatsMenu.h b/src/android/pages/cheats-menu/CheatsMenu.h
+index 06701d9..e72b833 100644
+--- a/src/android/pages/cheats-menu/CheatsMenu.h
++++ b/src/android/pages/cheats-menu/CheatsMenu.h
+@@ -6,6 +6,7 @@
+ namespace coop::cheatsmenu {
+ 
+ void Open();
++void OpenVehicles();
+ void Draw();  // in CHud::Draw while it is open
+ 
+ }  // namespace coop::cheatsmenu
+diff --git a/src/android/pages/cleo-menu/CleoMenu.cpp b/src/android/pages/cleo-menu/CleoMenu.cpp
+index 2dbb4c9..eb13126 100644
+--- a/src/android/pages/cleo-menu/CleoMenu.cpp
++++ b/src/android/pages/cleo-menu/CleoMenu.cpp
+@@ -60,6 +60,7 @@ void Draw() {
+     float rowH = 80.0f * s;
+     ui::Rect(0, 0, SW, SH, 0x99000000);
+     float cy = Panel(x, y, W, H, TR("Скрипты CLEO", "CLEO scripts"));
++    int go = NavBar(x, y, W, NAV_SCRIPTS, TR("Скрипты CLEO", "CLEO scripts"));
+     float footY = y + H - rowH - 16 * s, lineY = footY - rowH * 0.6f;
+     int n = (int)g_items.size(), perPage = kColumns * kLines, pages = std::max(1, (n + perPage - 1) / perPage);
+     g_page = std::clamp(g_page, 0, pages - 1);
+@@ -91,7 +92,8 @@ void Draw() {
+         cleo::Toggle(tapped->name);
+         g_items = cleo::Menu();
+     }
+-    if (closing) Close();
++    if (closing || go >= 0) Close();
++    if (go >= 0 && onNavigate) onNavigate(go);
+ }
+ 
+ }  // namespace coop::cleomenu
+diff --git a/src/android/pages/connect-menu/ConnectMenu.cpp b/src/android/pages/connect-menu/ConnectMenu.cpp
+index e2e6595..95c969d 100644
+--- a/src/android/pages/connect-menu/ConnectMenu.cpp
++++ b/src/android/pages/connect-menu/ConnectMenu.cpp
+@@ -54,7 +54,7 @@
+ 
+ namespace coop::connect {
+ 
+-std::function<void()> onSkins, onAnims, onCheats, onScripts;
++std::function<void()> onVehicles;
+ 
+ namespace {
+ 
+@@ -98,14 +98,22 @@ float SH() { return ui::ScreenH(); }
+ // the height), drawn after ours: their first band lay over the pill's lower third in every timed mission of our own.
+ // While one of them shows the pill stands right of its place (PlacePill, the game's frame; the touch takes it there).
+ std::atomic<float> g_pillShift{0.0f};
++std::atomic<float> g_pillLabelHalf{0.0f};
++float PillHalf() { return std::max({SW() * 0.06f, SH() * 0.12f, g_pillLabelHalf.load()}); }
++std::atomic<bool> g_vehOn{false};
++std::atomic<int> g_vehFinger{-1};
++std::atomic<bool> g_vehAsked{false};
++float PillGap() { return SH() * 0.016f; }
++float PillExtent() { return g_vehOn ? PillGap() * 0.5f + PillHalf() * 2.0f : PillHalf(); }
+ void ButtonRect(float& x0, float& y0, float& x1, float& y1) {
+     // 12% of the width, and wide enough for its word on a screen less wide than a phone's (16:9 and squarer: the
+     // letters are sized by the height, and "SA:COOP  3" ran over the pill's ends there)
+-    float half = std::max(SW() * 0.06f, SH() * 0.12f), mid = SW() * 0.5f + g_pillShift;
++    float half = PillHalf(), mid = SW() * 0.5f + g_pillShift;
+     x0 = mid - half, x1 = mid + half, y0 = SH() * 0.01f, y1 = SH() * 0.075f;
++    if (g_vehOn) x1 = mid - PillGap() * 0.5f, x0 = x1 - half * 2.0f;
+ }
+ void PlacePill() {
+-    float half = std::max(SW() * 0.06f, SH() * 0.12f), mid = SW() * 0.5f, gap = SW() * 0.008f, shift = 0.0f, left = 0.0f;
++    float half = PillExtent(), mid = SW() * 0.5f, gap = SW() * 0.008f, shift = 0.0f, left = 0.0f;
+     float wx0 = 0, wy0 = 0, wx1 = 0, wy1 = 0;
+     bool shown = false;
+     for (int widget : {ui::kTimersWidget, ui::kRaceWidget})
+@@ -143,13 +151,44 @@ float FreeX(float cy) {
+     for (int k = 0; k < 3 && ui::GameButtonAt(x, cy, ButtonR() * 1.05f); ++k) x -= ButtonR() * 2.4f;
+     return x;
+ }
+-// a pill with a light rim, its word in the middle
+-void PillButton(float x0, float y0, float x1, float y1, const std::string& label, bool down, uint32_t text = 0xFFFFFFFF) {
+-    float t = std::max(2.0f, SH() * 0.003f);
+-    ui::Pill(x0, y0, x1, y1, down ? 0xFFACCBF1 : 0xD0DCE1E6);
+-    ui::Pill(x0 + t, y0 + t, x1 - t, y1 - t, down ? 0xF0304050 : 0xE0101418);
+-    float size = 0.032f;
+-    ui::Text((x0 + x1) * 0.5f, y0 + (y1 - y0 - ui::LineHeight(size)) * 0.5f, label, size, text, CENTER);
++constexpr float kPillText = 0.031f;
++float PillTagW() { return ui::TextWidth("P4", 0.026f) + SH() * 0.022f; }
++float PillIconW() { return SH() * 0.040f; }
++float PillContentW(const std::string& label, size_t players) {
++    return PillIconW() + ui::TextWidth(label, kPillText) +
++           (players ? PillTagW() + SH() * 0.014f : 0.0f);
++}
++void TopFrame(float x0, float y0, float x1, float y1, bool down) {
++    float h = y1 - y0, t = std::max(2.0f, SH() * 0.0028f);
++    RoundedFrame(x0, y0, x1 - x0, h, h * 0.28f, t, down ? 0xFF93C5FD : kSaBlueHover, down ? kSaBlueSoft : 0xFF0C131D);
++}
++void PillButton(float x0, float y0, float x1, float y1, const std::string& label, size_t players, bool down) {
++    float h = y1 - y0, t = std::max(2.0f, SH() * 0.0028f);
++    TopFrame(x0, y0, x1, y1, down);
++    float x = (x0 + x1 - PillContentW(label, players)) * 0.5f;
++    float lw = SH() * 0.026f, lh = std::max(2.0f, SH() * 0.0038f), mid = y0 + h * 0.5f;
++    for (int i = -1; i <= 1; ++i) ui::Rect(x, mid + i * lh * 2.2f - lh * 0.5f, x + lw, mid + i * lh * 2.2f + lh * 0.5f, kSaBlue);
++    x += PillIconW();
++    ui::Text(x, y0 + (h - ui::LineHeight(kPillText)) * 0.5f, label, kPillText, 0xFFFFFFFF);
++    x += ui::TextWidth(label, kPillText) + SH() * 0.014f;
++    float tw = PillTagW(), th = h * 0.68f, ty = y0 + (h - th) * 0.5f;
++    if (players) {
++        RoundedFrame(x, ty, tw, th, th * 0.28f, t, kSaBlueHover, kSaBlueSoft);
++        ui::Text(x + tw * 0.5f, ty + (th - ui::LineHeight(0.026f)) * 0.5f, Format("P%zu", players), 0.026f, 0xFFFFFFFF, CENTER);
++    }
++}
++void VehiclesButton(float x0, float y0, float x1, float y1, bool down) {
++    float h = y1 - y0;
++    TopFrame(x0, y0, x1, y1, down);
++    float x = (x0 + x1 - PillIconW() - ui::TextWidth("VEHICLES", kPillText)) * 0.5f;
++    float w = SH() * 0.030f, u = w / 10.0f, mid = y0 + h * 0.5f;
++    RoundedBox(x + u * 2.0f, mid - u * 3.0f, u * 6.0f, u * 3.0f, u, kSaBlue);
++    RoundedBox(x, mid - u * 0.8f, w, u * 2.8f, u, kSaBlue);
++    for (float at : {2.4f, 7.6f}) {
++        ui::Disc(x + u * at, mid + u * 2.2f, u * 1.6f, kSaBlue);
++        ui::Disc(x + u * at, mid + u * 2.2f, u * 0.6f, 0xFF0C131D);
++    }
++    ui::Text(x + PillIconW(), y0 + (h - ui::LineHeight(kPillText)) * 0.5f, "VEHICLES", kPillText, 0xFFFFFFFF);
+ }
+ enum : int { ACT_NONE = 0, ACT_ACTION = 1, ACT_OFF = 2, ACT_PUT = 3, ACT_WATCH = 4, ACT_BOARD = 5, ACT_PASSENGER = 6, ACT_START = 7 };  // ACT_WATCH: against a
+ // cutscene skip; ACT_BOARD: on a vehicle with no seat for us (features/aboard)
+@@ -236,12 +275,12 @@ void AskMoney(uint8_t to) {
+ // for a finger), the number, «Без звука» (the volume kept), «100%» back to as the others, «Готово» (the window's own
+ // «Закрыть» stands under it: two of one name were easily mixed up, the PC's 17.12).
+ void VoiceStrip(uint8_t id, float cx, float cy, float cw, float h, float s) {
+-    ui::Rect(cx, cy, cx + cw, cy + h, 0xFF10161D);
++    RoundedFrame(cx, cy, cw, h, 16 * s, std::max(1.5f, 2 * s), kSaLine, 0xFF0E151F);
+     float size = 0.034f, ty = cy + (h - ui::LineHeight(size)) * 0.5f, nx = cx + 20 * s, nameEnd = cx + cw * 0.15f;
+     if (voice::Speaking(id)) nx += ui::TalkMark(nx, ty, size, 0xFFFFDC50);
+     ui::Text(nx, ty, Fit(net::Net().PeerName(id), nameEnd - nx, size), size, kText);
+     bool muted = voice::Muted(id);
+-    float value = (float)voice::Volume(id), sx = nameEnd + 16 * s, sw = cw * 0.39f;
++    float value = (float)voice::Volume(id), sx = nameEnd + 16 * s, sw = cw * 0.36f;
+     bool held = Slider(sx, cy - 16 * s, sw, h + 32 * s, value, 0.0f, 200.0f, 5.0f, muted, 100.0f);  // a line at 100%
+     if (held) {
+         if (muted) voice::SetMuted(id, false), muted = false;  // moved: heard again at its new volume
+@@ -251,7 +290,7 @@ void VoiceStrip(uint8_t id, float cx, float cy, float cw, float h, float s) {
+     g_mixerHeld = held;
+     float bx = sx + sw + 24 * s, big = 0.045f;
+     ui::Text(bx, cy + (h - ui::LineHeight(big)) * 0.5f, Format("%d%%", voice::Volume(id)), big, muted ? kSaSlate : 0xFFFFFFFF);
+-    bx += cw * 0.09f;
++    bx += cw * 0.12f;
+     float bh = h * 0.86f, by = cy + (h - bh) * 0.5f;
+     if (Item(bx, by, cw * 0.14f, bh, TR("Без звука", "Mute"), true, muted, 0.032f)) voice::SetMuted(id, !muted);
+     bx += cw * 0.14f;
+@@ -464,10 +503,10 @@ void GamesPage(float cx, float cy, float cw, float rowH, float s) {
+     ui::Text(cx, cy, TR("Открытые игры", "Open games"), 0.045f, kSaBlue);
+     float bw = cw * 0.2f;
+     auto state = opengames::Status();
+-    if (Item(cx + cw - 2 * bw - 12 * s, cy - 4 * s, bw, rowH * 0.8f, TR("Обновить", "Refresh"), state != opengames::State::Loading,
++    if (Item(cx + cw - (g_inMenu ? 2 * bw + 12 * s : bw), cy - 4 * s, bw, rowH * 0.8f, TR("Обновить", "Refresh"), state != opengames::State::Loading,
+              false, 0.032f))
+         opengames::Refresh();
+-    if (Item(cx + cw - bw, cy - 4 * s, bw, rowH * 0.8f, TR("Назад", "Back"), true, false, 0.032f)) {
++    if (g_inMenu && Item(cx + cw - bw, cy - 4 * s, bw, rowH * 0.8f, TR("Назад", "Back"), true, false, 0.032f)) {
+         g_gamesPage = false;
+         return;
+     }
+@@ -524,7 +563,10 @@ bool Touch(int type, int id, int x, int y) {
+     // A finger lands round the pill, and often under it: the chat's lines start right there, under its left half, and a
+     // touch a little low opened the chat, the menu only by the right half (25.11). The pill takes a margin round it first.
+     float mx = SW() * 0.012f, my = SH() * 0.035f;
+-    bool inside = x >= x0 - mx && x <= x1 + mx && y >= 0 && y <= y1 + my;
++    float vw = g_vehOn ? x1 - x0 : 0.0f, vx0 = x1 + PillGap(), vx1 = vx0 + vw;
++    float right = vw > 0.0f ? x1 + PillGap() * 0.5f : x1 + mx;
++    bool inside = x >= x0 - mx && x <= right && y >= 0 && y <= y1 + my;
++    bool onVeh = vw > 0.0f && x > right && x <= vx1 + mx && y >= 0 && y <= y1 + my;
+     // Another window of ours (the cheats, the skins, a question) takes every touch: the pill under the cheats' showroom
+     // took the tap meant for its "Planes", opened this window over it and gave the game the touches as it closed (01.12)
+     bool drawn = NowMs() - g_buttonDrawnMs < 500 && !g_pillOff && !ui::w::Capturing();
+@@ -532,6 +574,17 @@ bool Touch(int type, int id, int x, int y) {
+         g_buttonFinger = id;
+         return true;
+     }
++    if (type == 2 && ui::TouchDown() && g_vehFinger < 0 && onVeh && !g_visible && drawn) {
++        g_vehFinger = id;
++        return true;
++    }
++    if (id == g_vehFinger) {
++        if (type == 1) {
++            g_vehFinger = -1;
++            if (onVeh) g_vehAsked = true;
++        }
++        return true;
++    }
+     if (id == g_buttonFinger) {
+         if (type == 1) {
+             g_buttonFinger = -1;
+@@ -682,16 +735,27 @@ void Draw(bool inMenu) {
+         return;
+     }
+     if (!g_visible) {
+-        std::string label = online ? Format("SA:COOP  %zu", session.Peers().size()) : busy ? std::string("SA:COOP ...") : "SA:COOP";
++        std::string label = !online && busy ? "MENU ..." : "MENU";
++        size_t players = online ? session.Peers().size() : 0;
++        float content = PillContentW(label, players);
++        if (!inMenu) content = std::max(content, PillIconW() + ui::TextWidth("VEHICLES", kPillText));
++        g_pillLabelHalf = (content + SH() * 0.05f) * 0.5f;
++        g_vehOn = !inMenu;
++        ButtonRect(x0, y0, x1, y1);
+         // In the title's menu the way in is the menu's own tile (Install), and the pill over it said the same twice:
+         // there it shows only once we are in a network game or on the way into one (its players, the way back out).
+         // Without the tile it stays.
+         bool tileOnly = inMenu && g_tile && !online && !busy && g_buttonFinger < 0;
+         // its place with the margin its touch takes (Touch): not over a button of the game's, which keeps its touch
+         g_pillOff = tileOnly ||
+-                    (!inMenu && g_buttonFinger < 0 && ui::GameButtonIn(x0 - SW() * 0.012f, 0, x1 + SW() * 0.012f, y1 + SH() * 0.035f));
+-        if (!g_pillOff) PillButton(x0, y0, x1, y1, label, g_buttonFinger >= 0, online ? 0xFF78DC78 : 0xFFFFFFFF);
++                    (!inMenu && g_buttonFinger < 0 && ui::GameButtonIn(x0 - SW() * 0.012f, 0, x1 + (g_vehOn ? PillGap() + (x1 - x0) : 0.0f) + SW() * 0.012f, y1 + SH() * 0.035f));
++        if (!g_pillOff) PillButton(x0, y0, x1, y1, label, players, g_buttonFinger >= 0);
++        if (!g_pillOff && g_vehOn) VehiclesButton(x1 + PillGap(), y0, x1 + PillGap() + (x1 - x0), y1, g_vehFinger >= 0);
+         g_buttonDrawnMs = NowMs();
++        if (g_vehAsked.exchange(false) && !inMenu && onVehicles) {
++            onVehicles();
++            return;
++        }
+         if (inMenu) {  // the game's main menu: no actions of a CJ (there is none), nor their touches from the game left
+             g_actionKind = ACT_NONE, g_throwKind = THROW_NONE, g_callShown = false;
+             return;
+@@ -783,13 +847,10 @@ void Draw(bool inMenu) {
+     float cy = Panel(x, y, W, H, "SA:COOP");
+     float footY = y + H - rowH - 16 * s;
+ 
+-    // the version and the language, top right as on the PC
+-    ui::Text(x + W - pad, y + 34 * s, "v" COOP_VERSION_STR, 0.03f, kSaSlate, RIGHT, ui::FONT_MENU);
+-    float lw = 380 * s;
+-    if (int d = Selector(x + W - pad - 190 * s - lw, y + 22 * s, lw, rowH * 0.75f, i18n::Name(i18n::Current()))) {
+-        i18n::Use(i18n::Next(i18n::Current(), d));
+-        Cfg().Save();
+-    }
++    ui::Text(x + SH() * 0.044f + ui::TextWidth("SA:COOP", 0.056f, ui::FONT_MENU) + 20 * s, y + 46 * s, "v" COOP_VERSION_STR, 0.024f,
++             kSaMuted, LEFT, ui::FONT_MENU);
++    int go = g_inMenu ? -1 : NavBar(x, y, W, NAV_HOME, "SA:COOP");
++    if (go == NAV_HOME) g_gamesPage = false, go = -1;
+ 
+     auto caption = [&](float px, const std::string& text) { ui::Text(px, cy, text, 0.03f, kSaMuted); };
+ 
+@@ -815,17 +876,16 @@ void Draw(bool inMenu) {
+                               : TR("Узнаём внешний адрес...", "Finding your external address..."),
+                          0.034f, kSaMuted);
+             } else {
+-                ui::Text(cx, cy + 8 * s, code, 0.05f, kGold);
+                 bool copied = NowMs() - g_copiedMs < 1500;
+-                float bw = 340 * s, gap = 16 * s;
+-                if (Item(cx + cw - bw, cy, bw, rowH, copied ? TR("Скопировано", "Copied") : TR("Скопировать", "Copy"), true, copied) &&
++                float gap = 16 * s, bw = cw * 0.19f, boxW = cw - 2 * (bw + gap), size = 0.05f;
++                if (float wide = ui::TextWidth(code, size); wide > boxW * 0.92f) size *= boxW * 0.92f / wide;
++                RoundedFrame(cx, cy, boxW, rowH, 16 * s, std::max(1.5f, 2 * s), 0xFF6B5A32, kSaField);
++                ui::Text(cx + boxW * 0.5f, cy + (rowH - ui::LineHeight(size)) * 0.5f, code, size, kGold, CENTER);
++                if (Item(cx + boxW + gap, cy, bw, rowH, copied ? TR("Скопировано", "Copied") : TR("Скопировать", "Copy"), true, copied) &&
+                     ui::CopyText(code))
+                     g_copiedMs = NowMs();
+                 // The invite link by the system's «Share» to a messenger: a request to join, as the list's (15.12), with
+-                // no code or password in it. Beside «Copy» where the code leaves room, under it where not.
+-                bool beside = ui::TextWidth(code, 0.05f) + gap < cw - 2 * bw - gap;
+-                if (!beside) cy += rowH + 6 * s;
+-                if (Item(beside ? cx + cw - 2 * bw - gap : cx + cw - bw, cy, bw, rowH, TR("Поделиться", "Share"))) {
++                if (Item(cx + cw - bw, cy, bw, rowH, TR("Поделиться", "Share"))) {
+                     std::string link = lobbyhost::ShareLink();
+                     if (!link.empty())
+                         intents::Share(Format(TR("Заходи ко мне в SA:COOP: %s", "Join me in SA:COOP: %s"), link.c_str()),
+@@ -842,20 +902,28 @@ void Draw(bool inMenu) {
+                 cy += capH + 6 * s;
+             }
+         }
+-        caption(cx, host ? Format(TR("Игроки: %d из %d", "Players: %d of %d"), (int)session.Peers().size(), Cfg().maxPlayers)
+-                         : Format(TR("Игроки: %d", "Players: %d"), (int)session.Peers().size()));
++        std::string tags;
++        for (size_t i = 1; i <= session.Peers().size(); ++i) tags += (i > 1 ? " " : "") + Format("P%zu", i);
++        caption(cx, host ? Format("Players: %s (%zu/%d)", tags.c_str(), session.Peers().size(), Cfg().maxPlayers)
++                         : Format("Players: %s", tags.c_str()));
+         cy += capH + 4 * s;
+-        // the columns from the right as the PC's F2: the buttons, the ping, the money, the role; the nickname has the rest
+         float gap = 28 * s, rh = rowH * 0.9f, bs = rh - 12 * s, bgap = 8 * s, actW = 5 * bs + 4 * bgap;
+-        float colPing = cx + cw - actW - gap, colMoney = colPing - ui::TextWidth(TR("999 мс", "999 ms"), 0.03f) - gap;
+-        float roleW = std::max(ui::TextWidth(TR("напарник", "partner"), 0.032f), ui::TextWidth(TR("хост", "host"), 0.032f));
++        float colPing = cx + cw - actW - gap, colMoney = colPing - ui::TextWidth("999 ms", 0.03f) - gap;
++        float roleW = std::max(ui::TextWidth("partner", 0.032f), ui::TextWidth("host", 0.032f));
+         float colRole = colMoney - ui::TextWidth(MoneyText(-99999999), 0.032f) - gap - roleW;
++        int slotNum = 1;
+         for (const auto& [id, p] : session.Peers()) {
+             bool me = id == session.MyId();
+-            ui::Rect(cx, cy, cx + cw, cy + rh, 0xFF090C10);
+-            float ty = cy + (rh - ui::LineHeight(0.036f)) * 0.5f, nx = cx + 20 * s;
+-            if (me ? voice::Transmitting() : voice::Speaking(id)) nx += ui::TalkMark(nx, ty, 0.036f, 0xFFFFDC50);  // talking now
+-            std::string name = Fit(me ? p.name + TR(" (вы)", " (you)") : p.name, colRole - gap - nx, 0.036f);
++            RoundedFrame(cx, cy, cw, rh, 16 * s, std::max(1.5f, 2 * s), me ? 0xFF3B6EA8 : kSaLine, kSaSurface);
++            RoundedBox(cx + 8 * s, cy + rh * 0.2f, 6 * s, rh * 0.6f, 3 * s, p.isHost ? kSaBlueHover : kSaGreenLine);
++            float ty = cy + (rh - ui::LineHeight(0.036f)) * 0.5f, nx = cx + 22 * s;
++            std::string slotTag = Format("P%d", slotNum++);
++            float tagW = 58 * s, tagH = rh * 0.56f, tagY = cy + (rh - tagH) * 0.5f;
++            ui::Pill(nx, tagY, nx + tagW, tagY + tagH, p.isHost ? kSaBlueStrong : 0xFF15803D);
++            ui::Text(nx + tagW * 0.5f, tagY + (tagH - ui::LineHeight(0.026f)) * 0.5f, slotTag, 0.026f, 0xFFFFFFFF, CENTER);
++            nx += tagW + 16 * s;
++            if (me ? voice::Transmitting() : voice::Speaking(id)) nx += ui::TalkMark(nx, ty, 0.036f, 0xFFFFDC50);
++            std::string name = Fit(me ? p.name + " (you)" : p.name, colRole - gap - nx, 0.036f);
+             ui::Text(nx, ty, name, 0.036f, me ? 0xFFFFFFFF : kText);
+             // a voice set other than the others', beside the name: a changed volume is easily forgotten
+             if (float px = nx + ui::TextWidth(name, 0.036f) + 14 * s; !me && !voice::Muted(id) && voice::Volume(id) != 100 &&
+@@ -897,22 +965,23 @@ void Draw(bool inMenu) {
+         }
+         // four players with a voice strip open fill the window: these go rather than lie over its footer
+         if (cy + rowH <= footY - 12 * s) {
+-            if (Item(cx, cy, cw * 0.4f, rowH, TR("Написать в чат", "Write in the chat"))) {
++            bool second = contest::CanCall() || sidejobs::CanCall() || missionwait::CanStartNow() || missionwait::CanSkipGoal();
++            if (Item(cx, cy, second ? cw * 0.49f : cw, rowH, TR("Написать в чат", "Write in the chat"))) {
+                 Show(false);  // the input line at the top, over the game
+                 chat::Type();
+             }
+-            if (contest::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, contest::CallText(), true, false, 0.034f)) {
++            if (contest::CanCall() && Item(cx + cw * 0.51f, cy, cw * 0.49f, rowH, contest::CallText(), true, false, 0.034f)) {
+                 contest::Call();  // the others are challenged: the window closes on the game
+                 Show(false);
+-            } else if (sidejobs::CanCall() && Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, sidejobs::CallText(), true, false, 0.034f)) {
++            } else if (sidejobs::CanCall() && Item(cx + cw * 0.51f, cy, cw * 0.49f, rowH, sidejobs::CallText(), true, false, 0.034f)) {
+                 sidejobs::Call();  // the others are invited to our job
+                 Show(false);
+             } else if (missionwait::CanStartNow() &&
+-                       Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Начать миссию сразу", "Start the mission now"), true, false, 0.034f)) {
++                       Item(cx + cw * 0.51f, cy, cw * 0.49f, rowH, TR("Начать миссию сразу", "Start the mission now"), true, false, 0.034f)) {
+                 missionwait::StartNow();  // the partners away from our start point come over
+                 Show(false);
+             } else if (missionwait::CanSkipGoal() &&
+-                       Item(cx + cw * 0.44f, cy, cw * 0.56f, rowH, TR("Не ждать у цели", "Do not wait at the objective"), true, false, 0.034f)) {
++                       Item(cx + cw * 0.51f, cy, cw * 0.49f, rowH, TR("Не ждать у цели", "Do not wait at the objective"), true, false, 0.034f)) {
+                 missionwait::SkipGoal();  // the mission's marker counts at once
+                 Show(false);
+             }
+@@ -922,9 +991,9 @@ void Draw(bool inMenu) {
+         ui::Text(cx + cw * 0.5f, cy, TR("Подключение...", "Connecting..."), 0.05f, kSaBlue, CENTER);
+         cy += SH() * 0.09f;
+         float barH = 8 * s, bw = cw * 0.25f, t = (float)(NowMs() % 1600) / 800.0f;
+-        ui::Rect(cx, cy, cx + cw, cy + barH, 0xFF141A21);
++        ui::Pill(cx, cy, cx + cw, cy + barH, 0xFF141A21);
+         float bx = cx + (cw - bw) * (t < 1 ? t : 2 - t);
+-        ui::Rect(bx, cy, bx + bw, cy + barH, kSaBlue);
++        ui::Pill(bx, cy, bx + bw, cy + barH, kSaBlue);
+         cy += SH() * 0.05f;
+         nat::Endpoint ep;
+         uint64_t secret = 0;
+@@ -965,7 +1034,7 @@ void Draw(bool inMenu) {
+             if (int d = Selector(cx + cw * 0.36f, cy, cw * 0.64f, rowH, g_saves[g_saveIndex].title))
+                 g_saveIndex = (g_saveIndex + d + (int)g_saves.size()) % (int)g_saves.size();
+         } else {
+-            ui::Rect(cx + cw * 0.36f, cy, cx + cw, cy + rowH, 0xFF090C10);
++            RoundedFrame(cx + cw * 0.36f, cy, cw * 0.64f, rowH, 16 * s, std::max(1.5f, 2 * s), kSaLine, kSaField);
+             ui::Text(cx + cw * 0.36f + 20 * s, cy + (rowH - ui::LineHeight(0.036f)) * 0.5f, TR("Текущая игра", "Current game"), 0.036f,
+                      kText);
+         }
+@@ -1070,12 +1139,12 @@ void Draw(bool inMenu) {
+         int filter = skygfx::Filter();
+         if (Item(x, footY, w, rowH, filters[filter], true, false, fit(filters[filter], w, 0.04f))) skygfx::SetFilter(kNext[filter]);
+     };
+-    float fw = cw * 0.26f;
++    float fw = cw * 0.21f;
+     static uint64_t s_leaveShown = 0;
+     if (online || busy) {
+         s_leaveShown = NowMs();
+         const char* leave = !online ? TR("Отмена", "Cancel") : host::Hosting() ? TR("Закончить игру", "End the game") : TR("Отключиться", "Disconnect");
+-        if (Item(cx, footY, fw, rowH, leave, true, false, fit(leave, fw, 0.042f))) {
++        if (DangerItem(cx, footY, fw, rowH, leave, fit(leave, fw, 0.042f))) {
+             if (host::Hosting()) host::Stop();
+             else session.Disconnect();
+         }
+@@ -1083,21 +1152,6 @@ void Draw(bool inMenu) {
+         // alone in the world, where the colours are compared; not under a second tap on «Отключиться»
+         colours(cx, fw);
+     }
+-    // the skins, the animations and the cheats in the middle
+-    struct Opens {
+-        const char* label;
+-        const std::function<void()>* open;
+-    } const middle[] = {{TR("Скины", "Skins"), &onSkins}, {TR("Анимации", "Animations"), &onAnims}, {TR("Чит-коды",
+-                                                                                                        "Cheat codes"), &onCheats}, {"CLEO", &onScripts}};
+-    int count = onScripts ? 4 : 3;  // the fourth for who has CLEO scripts, all narrower then
+-    float mw = cw * (onScripts ? 0.11f : 0.14f), mg = (onScripts ? 10 : 16) * s, mx = cx + cw * 0.5f - (mw * count + mg * (count - 1)) * 0.5f;
+-    for (int i = 0; !g_inMenu && i < count; ++i)
+-        if (Item(mx + i * (mw + mg), footY, mw, rowH, middle[i].label, true, false, fit(middle[i].label, mw, 0.036f)) && *middle[i].open) {
+-            Show(false);
+-            (*middle[i].open)();
+-            EndFrame();
+-            return;
+-        }
+     // SkyGFX of the APK on or off, in the title's menu (it comes or goes with the next start of the game)
+     if (g_inMenu && skygfx::Bundled()) {
+         bool on = skygfx::Enabled();
+@@ -1116,6 +1170,10 @@ void Draw(bool inMenu) {
+     const char* close = TR("Закрыть", "Close");
+     if (Item(cx + cw - fw, footY, fw, rowH, close, true, false, fit(close, fw, 0.042f)) || Tapped(x0, y0, x1 - x0, y1 - y0)) Show(false);
+     EndFrame();
++    if (go >= 0 && onNavigate) {
++        Show(false);
++        onNavigate(go);
++    }
+ }
+ 
+ }  // namespace coop::connect
+diff --git a/src/android/pages/connect-menu/ConnectMenu.h b/src/android/pages/connect-menu/ConnectMenu.h
+index 20b4808..8127e6e 100644
+--- a/src/android/pages/connect-menu/ConnectMenu.h
++++ b/src/android/pages/connect-menu/ConnectMenu.h
+@@ -10,7 +10,7 @@ namespace coop::connect {
+ 
+ // the skins', the animations' and the cheats' windows (the PC's F4 and U; the PC has no window of cheats: its players
+ // type them), set by the app: the window closes and that one opens
+-extern std::function<void()> onSkins, onAnims, onCheats, onScripts;
++extern std::function<void()> onVehicles;
+ 
+ // in CHud::Draw: the button, and the window when it is open; inMenu: over the game's main menu with no game running
+ // (MobileMenu::Render), as the PC's F9 opens in its menu: the button and the window alone, no skins or animations there
+diff --git a/src/android/pages/skins-menu/SkinsMenu.cpp b/src/android/pages/skins-menu/SkinsMenu.cpp
+index a8423d4..2da8b33 100644
+--- a/src/android/pages/skins-menu/SkinsMenu.cpp
++++ b/src/android/pages/skins-menu/SkinsMenu.cpp
+@@ -131,6 +131,7 @@ void Draw() {
+     float rowH = 80.0f * s;
+     ui::Rect(0, 0, SW, SH, 0x99000000);
+     float cy = Panel(x, y, W, H, TR("Скины", "Skins"));
++    int go = NavBar(x, y, W, NAV_SKINS, TR("Скины", "Skins"));
+     float tw = (cw - (TABS - 1) * 12 * s) / TABS;
+     for (int g = 0; g < TABS; ++g)
+         if (Tab(cx + g * (tw + 12 * s), cy, tw, rowH, GroupName(g), g_group == g, 0.032f)) g_group = g, g_page = g_sel[g] / (kColumns * kRows), g_tapRow = -1;
+@@ -194,7 +195,7 @@ void Draw() {
+         if (model <= 0) g_failKey = chosen->key, g_failWhy = broken;
+     }
+     float t = std::max(1.0f, s * 2);
+-    ui::Rect(px, cy, px + pv, cy + pv, 0xFF0C1117);
++    ui::Rect(px, cy, px + pv, cy + pv, 0xFF080E16);
+     if (void* tex = model > 0 ? anims::PreviewTexture() : nullptr) ui::Image(px, cy, px + pv, cy + pv, tex);
+     else if (!broken.empty()) ui::Text(px + pv * 0.5f, cy + pv * 0.45f, broken, 0.028f, kSaRed, ui::CENTER);
+     ui::Rect(px, cy, px + pv, cy + t, kSaLine), ui::Rect(px, cy + pv - t, px + pv, cy + pv, kSaLine);
+@@ -208,13 +209,12 @@ void Draw() {
+     if (!note.empty()) ui::Text(cx + cw * 0.5f, footY - rowH * 0.6f, note, 0.03f, kSaRed, ui::CENTER);
+     // our mark on the others' radar and our nickname over CJ there: in this colour (the PC's F9 choice)
+     static const char* const kColours[] = {"", "red", "green", "blue", "white", "yellow"};
+-    static const char* const kRu[] = {"обычный (синий)", "красный", "зелёный", "синий", "белый", "жёлтый"};
+     static const char* const kEn[] = {"default (blue)", "red", "green", "blue", "white", "yellow"};
+     int now = 0;
+     for (int i = 0; i < 6; ++i)
+         if (Cfg().markColour == kColours[i]) now = i;
+-    int turn = Selector(cx + cw * 0.5f - cw * 0.25f, markY, cw * 0.5f, rowH * 0.85f,
+-                        Format(TR("Цвет метки: %s", "Marker colour: %s"), TR(kRu[now], kEn[now])));
++    int turn = Selector(cx + cw * 0.5f - cw * 0.26f, markY, cw * 0.52f, rowH * 0.85f,
++                        Format("Marker colour: %s", kEn[now]));
+     if (turn) {
+         Cfg().markColour = kColours[(now + turn + 6) % 6];
+         Cfg().Save();
+@@ -227,7 +227,8 @@ void Draw() {
+     bool closing = Item(cx + cw - fw, footY, fw, rowH, TR("Закрыть", "Close"));
+     if (wear && chosen && model > 0 && why.empty()) PutOn(*chosen);
+     EndFrame();
+-    if (closing) Close();
++    if (closing || go >= 0) Close();
++    if (go >= 0 && onNavigate) onNavigate(go);
+ }
+ 
+ }  // namespace coop::skinsmenu
+diff --git a/src/android/shared/config/Config.cpp b/src/android/shared/config/Config.cpp
+index 4ac366b..1cde913 100644
+--- a/src/android/shared/config/Config.cpp
++++ b/src/android/shared/config/Config.cpp
+@@ -24,9 +24,7 @@ void Config::Load(const std::string& folder) {
+         port = (uint16_t)ini.GetInt("net", "port", port);
+         nick = SanitizeNickname(ini.Get("net", "nick", nick));
+         password = ini.Get("net", "password", password);
+-        // the PC's key; a file made before 0.3.6.1 says only [game] english, and one with neither was Russian
+-        std::string language = ini.Get("player", "language", "");
+-        i18n::Use(i18n::FromCode(!language.empty() ? language : ini.GetBool("game", "english", false) ? "en" : "ru"));
++        i18n::Use(i18n::Lang::En);
+         gps = ini.GetBool("game", "gps", gps);
+         jpatch = ini.GetBool("jpatch", "enabled", jpatch);
+         skygfx = ini.GetBool("skygfx", "enabled", skygfx);
+diff --git a/src/android/shared/ui/Dialogs.cpp b/src/android/shared/ui/Dialogs.cpp
+index 0cbe954..afb43d0 100644
+--- a/src/android/shared/ui/Dialogs.cpp
++++ b/src/android/shared/ui/Dialogs.cpp
+@@ -198,7 +198,6 @@ void DrawList() {
+         int at = g_modal.page * perPage + i;
+         if (at >= n) break;
+         float ry = cy + i * (rowH + 8 * s);
+-        Rect(cx, ry, cx + cw, ry + rowH, 0xFF090C10);
+         if (w::Choice(cx, ry, cw, rowH, g_modal.items[at], false, false, 0.034f)) chosen = at;
+     }
+     float fw = cw * 0.3f;
+@@ -225,8 +224,7 @@ void DrawNumber() {
+     cy += 10 * s;
+     // the number as typed, in its box
+     float boxH = 90 * s, t = std::max(1.0f, s * 2);
+-    Rect(cx, cy, cx + cw, cy + boxH, w::kSaLine);
+-    Rect(cx + t, cy + t, cx + cw - t, cy + boxH - t, 0xFF0C1117);
++    w::RoundedFrame(cx, cy, cw, boxH, 16 * s, t, w::kSaLine, w::kSaField);
+     std::string shown = g_modal.hint + g_modal.value;
+     Text(cx + cw * 0.5f, cy + (boxH - LineHeight(0.05f)) * 0.5f, shown.empty() ? "0" : shown, 0.05f,
+          g_modal.value.empty() ? w::kSaSlate : 0xFFFFFFFF, CENTER);
+diff --git a/src/android/shared/ui/widgets/Widgets.cpp b/src/android/shared/ui/widgets/Widgets.cpp
+index 7f50b8d..9fe1243 100644
+--- a/src/android/shared/ui/widgets/Widgets.cpp
++++ b/src/android/shared/ui/widgets/Widgets.cpp
+@@ -130,11 +130,57 @@ float DragX(float x, float y, float w, float h) {
+     return dx;
+ }
+ 
++void RoundedBox(float x, float y, float w, float h, float r, uint32_t argb) {
++    r = std::max(0.0f, std::min(r, std::min(w, h) * 0.5f));
++    if (r < 1.0f) {
++        Rect(x, y, x + w, y + h, argb);
++        return;
++    }
++    Rect(x + r, y, x + w - r, y + h, argb);
++    Rect(x, y + r, x + r, y + h - r, argb);
++    Rect(x + w - r, y + r, x + w, y + h - r, argb);
++    Disc(x + r, y + r, r, argb);
++    Disc(x + w - r, y + r, r, argb);
++    Disc(x + r, y + h - r, r, argb);
++    Disc(x + w - r, y + h - r, r, argb);
++}
++
++void RoundedFrame(float x, float y, float w, float h, float r, float t, uint32_t border, uint32_t fill) {
++    RoundedBox(x, y, w, h, r, border);
++    RoundedBox(x + t, y + t, w - t * 2.0f, h - t * 2.0f, std::max(0.0f, r - t), fill);
++}
++
+ float Panel(float x, float y, float w, float h, const char* title) {
+-    Rect(x, y, x + w, y + h, 0xF2000000);
+-    float pad = H() * 0.035f;
+-    Text(x + pad, y + pad * 0.6f, title, 0.06f, kSaBlue, LEFT, FONT_MENU);
+-    return y + pad * 0.6f + H() * 0.085f;
++    float r = H() * 0.022f, t = std::max(1.5f, H() * 0.0022f);
++    float rim = std::max(3.0f, H() * 0.006f);
++    RoundedBox(x - rim, y - rim, w + rim * 2.0f, h + rim * 2.0f, r + rim, 0xFF03060A);
++    RoundedFrame(x, y, w, h, r, t, 0xFF33475F, kSaPanel);
++    float pad = H() * 0.044f;
++    float headerBottom = y + pad * 0.55f + H() * 0.072f;
++    if (!*title) return headerBottom + H() * 0.024f;
++    float barW = std::max(4.0f, H() * 0.007f);
++    RoundedBox(x + pad * 0.45f, y + pad * 0.62f, barW, H() * 0.048f, barW * 0.5f, kSaBlueHover);
++    Text(x + pad, y + pad * 0.48f, title, 0.056f, kText, LEFT, FONT_MENU);
++    Rect(x + pad, headerBottom, x + w - pad, headerBottom + std::max(1.0f, t * 0.7f), kSaLine);
++    float accentW = std::min(w * 0.22f, TextWidth(title, 0.056f, FONT_MENU) + pad * 0.15f);
++    Rect(x + pad, headerBottom, x + pad + accentW, headerBottom + std::max(2.0f, t * 1.15f), kSaBlueHover);
++    return headerBottom + H() * 0.024f;
++}
++
++std::function<void(int)> onNavigate;
++bool navScripts = false;
++
++int NavBar(float x, float y, float w, int current, const char* title) {
++    float pad = H() * 0.044f, gap = H() * 0.009f, th = H() * 0.064f, ty = y + H() * 0.018f;
++    float used = pad * 2.0f + TextWidth(title, 0.056f, FONT_MENU) + H() * 0.12f;
++    int count = navScripts ? NAV_PAGES : NAV_SCRIPTS;
++    float tw = std::min(H() * 0.175f, (w - used - gap * (count - 1)) / count);
++    float nx = x + w - pad - tw * count - gap * (count - 1);
++    const char* const names[NAV_PAGES] = {"Main", "Skins", "Animations", "Cheats", "CLEO"};
++    int tapped = -1;
++    for (int i = 0; i < count; ++i)
++        if (Tab(nx + i * (tw + gap), ty, tw, th, names[i], i == current, 0.031f) && (i != current || i == NAV_HOME)) tapped = i;
++    return tapped;
+ }
+ 
+ void Label(float x, float y, const std::string& text, float size, uint32_t argb) { Text(x, y, text, size, argb); }
+@@ -142,16 +188,41 @@ void Label(float x, float y, const std::string& text, float size, uint32_t argb)
+ bool Item(float x, float y, float w, float h, const std::string& label, bool enabled, bool lit, float size) {
+     size = Within(label, size, w * 0.98f);
+     bool down = enabled && Pressed(x, y, w, h);
+-    uint32_t colour = !enabled ? kSaSlate : lit || down ? kSaBlue : kText;
++    float r = std::min(h * 0.26f, H() * 0.016f), t = std::max(1.5f, H() * 0.0018f);
++    float sink = down ? std::max(2.0f, H() * 0.003f) : 0.0f;
++    float bx = x + sink, by = y + sink, bw = w - sink * 2.0f, bh = h - sink * 2.0f;
++    if (!enabled) {
++        RoundedFrame(x, y, w, h, r, t, 0xFF1C2736, 0xFF0D131C);
++    } else if (lit) {
++        RoundedFrame(bx, by, bw, bh, r, t, down ? 0xFF93C5FD : kSaBlue, down ? kSaBlueHover : kSaBlueStrong);
++        Rect(bx + r, by + t, bx + bw - r, by + t * 2.0f, 0xFF60A5FA);
++    } else {
++        RoundedFrame(bx, by, bw, bh, r, t, down ? kSaBlue : kSaLine, down ? kSaBlueSoft : kSaSurface);
++        if (!down) Rect(bx + r, by + t, bx + bw - r, by + t * 2.0f, 0xFF1F2D40);
++    }
++    uint32_t colour = !enabled ? kSaSlate : lit ? 0xFFFFFFFF : down ? 0xFFE6F2FF : kText;
++    float room = w * 0.88f, wide = TextWidth(label, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
+     Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, colour, CENTER);
+     return enabled && Tapped(x, y, w, h);
+ }
+ 
++bool DangerItem(float x, float y, float w, float h, const std::string& label, float size) {
++    bool down = Pressed(x, y, w, h);
++    float r = std::min(h * 0.26f, H() * 0.016f), t = std::max(1.5f, H() * 0.0018f);
++    float sink = down ? std::max(2.0f, H() * 0.003f) : 0.0f;
++    RoundedFrame(x + sink, y + sink, w - sink * 2.0f, h - sink * 2.0f, r, t, down ? kSaRed : 0xFF7F2D34, down ? 0xFF5A1D24 : 0xFF2A1218);
++    float room = w * 0.88f, wide = TextWidth(label, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
++    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, 0xFFFECACA, CENTER);
++    return Tapped(x, y, w, h);
++}
++
+ bool IconButton(float x, float y, float size, Icon icon, bool enabled) {
+     bool down = enabled && Pressed(x, y, size, size);
+-    float t = std::max(1.0f, H() * 0.002f);
+-    Rect(x, y, x + size, y + size, down ? kSaBlue : kSaLine);
+-    Rect(x + t, y + t, x + size - t, y + size - t, down ? 0xFF16202A : 0xFF0C1117);
++    float r = size * 0.22f, t = std::max(1.2f, H() * 0.0018f);
++    float sink = down ? std::max(2.0f, H() * 0.003f) : 0.0f;
++    RoundedFrame(x + sink, y + sink, size - sink * 2.0f, size - sink * 2.0f, r, t, down ? kSaBlue : kSaLine, down ? kSaBlueSoft : kSaSurface);
+     uint32_t c = !enabled ? 0xFF3A4450 : down ? 0xFFFFFFFF : 0xFFC8D0DA;
+     float u = size / 16.0f;
+     // a bar in the PC's 16 by 16 grid, mirrored for the arrow to the left
+@@ -206,75 +277,101 @@ bool Slider(float x, float y, float w, float h, float& value, float lo, float hi
+             value = std::clamp(lo + std::round(t * (hi - lo) / step) * step, lo, hi);
+             held = true;
+         }
+-    float t = (value - lo) / (hi - lo), kx = x0 + (x1 - x0) * t, th = std::max(2.0f, h * 0.1f);
+-    Rect(x0, cy - th * 0.5f, x1, cy + th * 0.5f, kSaLine);
+-    Rect(x0, cy - th * 0.5f, kx, cy + th * 0.5f, dim ? kSaSlate : kSaBlue);
++    float t = (value - lo) / (hi - lo), kx = x0 + (x1 - x0) * t, th = std::max(4.0f, h * 0.12f);
++    Pill(x0 - th * 0.5f, cy - th * 0.5f, x1 + th * 0.5f, cy + th * 0.5f, kSaLine);
++    Pill(x0 - th * 0.5f, cy - th * 0.5f, kx + th * 0.5f, cy + th * 0.5f, dim ? kSaSlate : kSaBlueHover);
+     if (mark >= lo && mark <= hi) {
+         float mx = x0 + (x1 - x0) * (mark - lo) / (hi - lo);
+-        Rect(mx - th * 0.4f, cy - th * 2.5f, mx + th * 0.4f, cy + th * 2.5f, kSaMuted);
++        Rect(mx - th * 0.2f, cy - th * 1.5f, mx + th * 0.2f, cy + th * 1.5f, kSaMuted);
+     }
+-    Disc(kx, cy, r, held ? 0xFFFFFFFF : dim ? kSaSlate : kSaBlue);
++    Disc(kx, cy, r, held ? kSaBlue : dim ? kSaSlate : kSaBlueHover);
++    Disc(kx, cy, r * (held ? 0.55f : 0.66f), 0xFFFFFFFF);
+     return held;
+ }
+ 
+ bool Tab(float x, float y, float w, float h, const std::string& label, bool active, float size) {
+     size = Within(label, size, w * 0.94f);
+     bool down = Pressed(x, y, w, h);
+-    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, active || down ? kSaBlue : kSaSlate, CENTER);
+-    if (active) Rect(x + w * 0.15f, y + h - H() * 0.006f, x + w * 0.85f, y + h, kSaBlue);
++    float r = std::min(h * 0.25f, H() * 0.015f), t = std::max(1.5f, H() * 0.0018f);
++    if (active) {
++        RoundedFrame(x, y, w, h, r, t, kSaBlueHover, kSaBlueSoft);
++    } else if (down) {
++        RoundedBox(x, y, w, h, r, 0xFF152030);
++    } else {
++        RoundedFrame(x, y, w, h, r, t, 0xFF1C2736, 0xFF0E141D);
++    }
++    float room = w * 0.88f, wide = TextWidth(label, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
++    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, active ? 0xFFE6F2FF : down ? kText : kSaMuted, CENTER);
+     return Tapped(x, y, w, h);
+ }
+ 
+ bool Choice(float x, float y, float w, float h, const std::string& label, bool chosen, bool marked, float size) {
+     bool down = Pressed(x, y, w, h);
+-    if (chosen || down) Rect(x, y, x + w, y + h, chosen ? 0xFF16202A : 0xFF10161D);  // the PC's chosen and hovered rows
+-    uint32_t colour = marked ? kSaGreen : chosen ? kSaBlue : kText;
+-    size = Within(label, size, w * 0.94f);
+-    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, colour, CENTER);
++    float r = std::min(h * 0.24f, H() * 0.013f), t = std::max(1.5f, H() * 0.0016f);
++    uint32_t border = marked ? kSaGreenLine : chosen ? kSaBlue : down ? 0xFF475C76 : kSaLine;
++    uint32_t bg = marked ? kSaGreenBg : chosen ? kSaBlueSoft : down ? 0xFF182433 : kSaSurface;
++    float sink = down ? std::max(2.0f, H() * 0.003f) : 0.0f;
++    RoundedFrame(x + sink, y + sink, w - sink * 2.0f, h - sink * 2.0f, r, t, border, bg);
++    uint32_t colour = marked ? kSaGreen : chosen ? 0xFFE6F2FF : kText;
++    float dotRoom = marked ? h * 0.36f : 0.0f;
++    float room = std::max(1.0f, w * 0.88f - dotRoom), wide = TextWidth(label, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
++    Text(x + (w - dotRoom) * 0.5f, y + (h - LineHeight(size)) * 0.5f, label, size, colour, CENTER);
++    if (marked) Disc(x + w - h * 0.30f, y + h * 0.5f, std::max(3.5f, h * 0.12f), kSaGreen);
+     return Tapped(x, y, w, h);
+ }
+ 
+ void TextBox(float x, float y, float w, float h, std::string* value, const std::string& title, bool digits, bool password,
+              const std::string& placeholder) {
+     bool down = Pressed(x, y, w, h);
+-    float t = std::max(1.0f, H() * 0.002f);
+-    Rect(x, y, x + w, y + h, down ? kSaBlue : kSaLine);
+-    Rect(x + t, y + t, x + w - t, y + h - t, 0xFF0C1117);
+-    float size = Within(value->empty() ? placeholder : password ? std::string(value->size(), '*') : *value, 0.036f, w - H() * 0.04f);
+-    float ty = y + (h - LineHeight(size)) * 0.5f;
+-    if (value->empty()) Text(x + H() * 0.02f, ty, placeholder, size, kSaSlate);
+-    else Text(x + H() * 0.02f, ty, password ? std::string(value->size(), '*') : *value, size, 0xFFFFFFFF);
+-    if (!Tapped(x, y, w, h) || (!digits && !DialogsAvailable())) return;  // a number has the game's own keypad dialog
+-    // the fields are a window's own (static): there yet when the answer comes, a frame or more later
++    float r = std::min(h * 0.24f, H() * 0.014f), t = std::max(1.5f, H() * 0.0018f);
++    RoundedFrame(x, y, w, h, r, t, down ? kSaBlueHover : kSaLine, kSaField);
++    float padX = H() * 0.022f, size = 0.034f;
++    std::string shown = value->empty() ? placeholder : password ? std::string(value->size(), '*') : *value;
++    float room = std::max(1.0f, w - padX * 2.0f), wide = TextWidth(shown, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
++    Text(x + padX, y + (h - LineHeight(size)) * 0.5f, shown, size, value->empty() ? kSaSlate : 0xFFFFFFFF);
++    if (!Tapped(x, y, w, h) || (!digits && !DialogsAvailable())) return;
+     AskText(title, *value, placeholder, digits, [value](const std::string* text) {
+         if (text) *value = *text;
+     });
+ }
+ 
+ int Selector(float x, float y, float w, float h, const std::string& text) {
+-    float arrow = std::min(w * 0.25f, h * 1.4f);
+-    float t = std::max(1.0f, H() * 0.002f);
+-    Rect(x, y, x + w, y + h, kSaLine);
+-    Rect(x + t, y + t, x + w - t, y + h - t, 0xFF0C1117);
+-    float size = 0.04f, ty = y + (h - LineHeight(size)) * 0.5f;
++    float r = std::min(h * 0.26f, H() * 0.015f), t = std::max(1.5f, H() * 0.0018f);
++    float arrow = std::min(w * 0.22f, h * 1.18f);
++    RoundedFrame(x, y, w, h, r, t, kSaLine, kSaSurface);
+     bool left = Pressed(x, y, arrow, h), right = Pressed(x + w - arrow, y, arrow, h);
+-    Text(x + arrow * 0.5f, ty, "<", size, left ? kSaBlue : kText, CENTER);
+-    Text(x + w - arrow * 0.5f, ty, ">", size, right ? kSaBlue : kText, CENTER);
+-    size = Within(text, 0.036f, w - 2.0f * arrow);
+-    Text(x + w * 0.5f, y + (h - LineHeight(size)) * 0.5f, text, size, 0xFFFFFFFF, CENTER);
++    if (left) RoundedBox(x + t, y + t, arrow - t, h - t * 2.0f, std::max(0.0f, r - t), kSaBlueSoft);
++    if (right) RoundedBox(x + w - arrow, y + t, arrow - t, h - t * 2.0f, std::max(0.0f, r - t), kSaBlueSoft);
++    Rect(x + arrow, y + h * 0.22f, x + arrow + t, y + h * 0.78f, kSaLine);
++    Rect(x + w - arrow - t, y + h * 0.22f, x + w - arrow, y + h * 0.78f, kSaLine);
++    float size = 0.036f, midRoom = std::max(1.0f, w - arrow * 2.0f - H() * 0.02f);
++    float tSize = 0.033f, wide = TextWidth(text, tSize);
++    if (wide > midRoom && wide > 0.0f) tSize *= midRoom / wide;
++    Text(x + arrow * 0.5f, y + (h - LineHeight(size)) * 0.5f, "<", size, left ? kSaBlue : kText, CENTER);
++    Text(x + w - arrow * 0.5f, y + (h - LineHeight(size)) * 0.5f, ">", size, right ? kSaBlue : kText, CENTER);
++    Text(x + w * 0.5f, y + (h - LineHeight(tSize)) * 0.5f, text, tSize, kText, CENTER);
+     if (Tapped(x, y, arrow, h)) return -1;
+     if (Tapped(x + w - arrow, y, arrow, h)) return 1;
+     return 0;
+ }
+ 
+ bool Checkbox(float x, float y, float w, float h, const std::string& label, bool& value) {
+-    float box = h * 0.62f, by = y + (h - box) * 0.5f, t = std::max(1.0f, H() * 0.002f);
++    float r = std::min(h * 0.25f, H() * 0.014f), t = std::max(1.5f, H() * 0.0018f);
+     bool down = Pressed(x, y, w, h);
+-    Rect(x, by, x + box, by + box, down ? kSaBlue : kSaLine);
+-    Rect(x + t, by + t, x + box - t, by + box - t, 0xFF0C1117);
+-    if (value) Rect(x + box * 0.25f, by + box * 0.25f, x + box * 0.75f, by + box * 0.75f, kSaBlue);
+-    float size = Within(label, 0.028f, w - box - H() * 0.02f);  // the PC's long labels fit a half of the window this way
+-    Text(x + box + H() * 0.02f, y + (h - LineHeight(size)) * 0.5f, label, size, kText);
++    RoundedFrame(x, y, w, h, r, t, value ? kSaBlueHover : down ? kSaBlue : kSaLine, value ? kSaBlueSoft : kSaSurface);
++    float padX = H() * 0.02f;
++    float swH = std::max(16.0f, h * 0.5f), swW = swH * 1.8f;
++    float swX1 = x + w - padX, swX0 = swX1 - swW;
++    float swY0 = y + (h - swH) * 0.5f, swY1 = swY0 + swH;
++    Pill(swX0, swY0, swX1, swY1, value ? kSaBlueHover : 0xFF334155);
++    float knobX = value ? swX1 - swH * 0.5f : swX0 + swH * 0.5f;
++    Disc(knobX, (swY0 + swY1) * 0.5f, swH * 0.37f, 0xFFFFFFFF);
++    float size = 0.028f, room = std::max(1.0f, swX0 - x - padX * 1.8f), wide = TextWidth(label, size);
++    if (wide > room && wide > 0.0f) size *= room / wide;
++    Text(x + padX, y + (h - LineHeight(size)) * 0.5f, label, size, value ? 0xFFE6F2FF : kText);
+     if (!Tapped(x, y, w, h)) return false;
+     value = !value;
+     return true;
+diff --git a/src/android/shared/ui/widgets/Widgets.h b/src/android/shared/ui/widgets/Widgets.h
+index 78e982b..e8dd0fa 100644
+--- a/src/android/shared/ui/widgets/Widgets.h
++++ b/src/android/shared/ui/widgets/Widgets.h
+@@ -4,19 +4,28 @@
+ // the mouse. Drawn by the game (CFont, CSprite2d) inside CHud::Draw; the touches come on Android's UI thread and wait
+ // for the next frame. A text box opens Android's keyboard dialog (AML) and takes its answer.
+ #include <cstdint>
++#include <functional>
+ #include <string>
+ 
+ namespace coop::ui::w {
+ 
+ // the game's frontend palette (the PC's Widgets.h)
+-constexpr uint32_t kSaBlue = 0xFFACCBF1;   // lit item, titles
+-constexpr uint32_t kSaSlate = 0xFF4A5A6B;  // other items
+-constexpr uint32_t kSaMuted = 0xFF8D9CAD;  // captions and hints
+-constexpr uint32_t kSaGreen = 0xFF5FA04E;
+-constexpr uint32_t kSaRed = 0xFFC8282D;
+-constexpr uint32_t kSaLine = 0xFF26303B;   // separators, field borders
+-constexpr uint32_t kText = 0xFFE6E9EF;
+-constexpr uint32_t kGold = 0xFFE2C063;     // the game's mission-title cream
++constexpr uint32_t kSaBlue = 0xFF60A5FA;
++constexpr uint32_t kSaBlueStrong = 0xFF2563EB;
++constexpr uint32_t kSaBlueHover = 0xFF3B82F6;
++constexpr uint32_t kSaBlueSoft = 0xFF172B44;
++constexpr uint32_t kSaSlate = 0xFF64748B;
++constexpr uint32_t kSaMuted = 0xFF94A3B8;
++constexpr uint32_t kSaGreen = 0xFF4ADE80;
++constexpr uint32_t kSaGreenBg = 0xFF0E291F;
++constexpr uint32_t kSaGreenLine = 0xFF22C55E;
++constexpr uint32_t kSaRed = 0xFFF87171;
++constexpr uint32_t kSaLine = 0xFF263447;
++constexpr uint32_t kSaPanel = 0xFF0B1018;
++constexpr uint32_t kSaSurface = 0xFF121B26;
++constexpr uint32_t kSaField = 0xFF090E15;
++constexpr uint32_t kText = 0xFFF1F5F9;
++constexpr uint32_t kGold = 0xFFF5C96B;
+ 
+ // Android's UI thread: true when the touch is a window's (one is open: every touch is then)
+ bool Touch(int type, int id, float x, float y);
+@@ -33,7 +42,14 @@ bool Pressed(float x, float y, float w, float h);  // a finger is down inside no
+ float DragX(float x, float y, float w, float h);  // how far to the right a finger that went down inside moved this frame
+ 
+ // sizes are parts of the screen's height, as ui::Text's
+-float Panel(float x, float y, float w, float h, const char* title);  // the y where its content starts
++void RoundedBox(float x, float y, float w, float h, float r, uint32_t argb);
++void RoundedFrame(float x, float y, float w, float h, float r, float t, uint32_t border, uint32_t fill);
++bool DangerItem(float x, float y, float w, float h, const std::string& label, float size = 0.042f);
++float Panel(float x, float y, float w, float h, const char* title);
++enum NavPage : int { NAV_HOME = 0, NAV_SKINS, NAV_ANIMS, NAV_CHEATS, NAV_SCRIPTS, NAV_PAGES };
++extern bool navScripts;
++extern std::function<void(int)> onNavigate;
++int NavBar(float x, float y, float w, int current, const char* title);
+ void Label(float x, float y, const std::string& text, float size, uint32_t argb);
+ // a menu item: its text, lit when chosen; true when tapped
+ bool Item(float x, float y, float w, float h, const std::string& label, bool enabled = true, bool lit = false, float size = 0.042f);

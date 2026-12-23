@@ -1,0 +1,81 @@
+name: Build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mod:
+    name: Mod
+    runs-on: windows-latest
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Fetch upstream release
+        id: upstream
+        shell: bash
+        run: |
+          mkdir -p upstream
+          cd upstream
+          git init -q --object-format=sha256 .
+          git remote add origin https://github.com/Karimov-Akbar/sa-coop-android.git
+          tag=$(git ls-remote --tags --refs origin 'v*' | sed 's#.*refs/tags/##' | sort -V | tail -n 1)
+          test -n "$tag"
+          git fetch -q --depth=1 origin "refs/tags/$tag"
+          git checkout -q --detach FETCH_HEAD
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Apply UI patch
+        shell: bash
+        run: git -C upstream apply --whitespace=nowarn "$PWD/patches/ui-redesign.patch"
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Check layers
+        working-directory: upstream
+        run: python tools/fsd_check.py
+
+      - name: Setup NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r27d
+          add-to-path: false
+
+      - name: Build libcoop.so
+        working-directory: upstream
+        env:
+          ANDROID_NDK: ${{ steps.ndk.outputs.ndk-path }}
+          PYTHONUTF8: "1"
+        run: python tools/build.py mod
+
+      - name: Pack
+        shell: python
+        run: |
+          import os, shutil, zipfile
+          os.makedirs("out", exist_ok=True)
+          shutil.copy2("upstream/build/release/bin/libcoop.so", "out/libcoop.so")
+          with zipfile.ZipFile("out/libcoop.zip", "w", zipfile.ZIP_DEFLATED) as z:
+              z.write("out/libcoop.so", "libcoop.so")
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: libcoop
+          path: out/libcoop.so
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.upstream.outputs.tag }}
+          name: SA:COOP Android ${{ steps.upstream.outputs.tag }}
+          files: out/libcoop.zip
+          body_path: .github/release-notes.md
+          fail_on_unmatched_files: true

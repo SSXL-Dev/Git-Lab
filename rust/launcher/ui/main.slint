@@ -1,0 +1,142 @@
+// WolfCore Engine launcher: one window with the three games.
+import "fonts/Inter-Bold.otf";
+import "fonts/Inter-Regular.otf";
+
+export struct Game { key: string, name: string, folder: string, art: image }
+
+export global Theme {
+    out property <color> bg: #000000;
+    out property <color> field: #222222;
+    out property <color> line: #2e2e2e;
+    out property <color> bar: #151515;
+    out property <color> strong: #3a3a3a;
+    out property <color> text: #f1f1f1;
+    out property <color> sub: #9e9e9e;
+}
+
+component Tile inherits VerticalLayout {
+    in property <Game> game;
+    in property <length> side;
+    callback clicked;
+    spacing: 10px;
+    alignment: center;
+    Rectangle {
+        width: root.side;
+        height: root.side;
+        border-radius: 16px;
+        clip: true;
+        Image { source: game.art; width: parent.width; height: parent.height; }
+        Rectangle { border-radius: 16px; border-width: touch.has-hover ? 3px : 0px; border-color: Theme.sub; }
+        touch := TouchArea { clicked => { root.clicked(); } mouse-cursor: pointer; }
+    }
+    VerticalLayout {
+        spacing: 2px;
+        Text { text: game.name; color: Theme.text; font-size: 15px; font-weight: 700; horizontal-alignment: center; }
+        Text { text: game.folder; color: Theme.sub; font-size: 11px; horizontal-alignment: center; }
+    }
+}
+
+// One button of the title bar. kind: 0 minimize, 1 maximize, 2 restore, 3 close
+component WindowButton inherits Rectangle {
+    in property <int> kind;
+    in property <string> name;
+    callback clicked;
+    width: 36px;
+    height: 26px;
+    border-radius: 13px;
+    background: touch.pressed ? Theme.strong : touch.has-hover ? #333333 : Theme.field;
+    accessible-role: button;
+    accessible-label: root.name;
+    accessible-action-default => { root.clicked(); }
+    if root.kind == 0: Rectangle { width: 10px; height: 1.5px; background: Theme.text; }
+    if root.kind == 1: Rectangle { width: 10px; height: 10px; border-radius: 2px; border-width: 1.5px; border-color: Theme.text; }
+    if root.kind == 2: Rectangle {
+        width: 11px;
+        height: 11px;
+        Rectangle { x: 3px; y: 0px; width: 8px; height: 8px; border-radius: 2px; border-width: 1.5px; border-color: Theme.sub; }
+        Rectangle { x: 0px; y: 3px; width: 8px; height: 8px; border-radius: 2px; border-width: 1.5px; border-color: Theme.text; background: root.background; }
+    }
+    if root.kind == 3: Path {
+        width: 10px;
+        height: 10px;
+        viewbox-width: 10;
+        viewbox-height: 10;
+        stroke: Theme.text;
+        stroke-width: 1.5px;
+        MoveTo { x: 1; y: 1; }
+        LineTo { x: 9; y: 9; }
+        MoveTo { x: 9; y: 1; }
+        LineTo { x: 1; y: 9; }
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+export component App inherits Window {
+    in property <[Game]> games;
+    in property <string> status;
+    callback play(string);
+    callback close-window();
+
+    title: "WolfCore Engine";
+    icon: @image-url("../../../linux/art/app_icon.png");
+    background: Theme.bg;
+    default-font-family: "Inter";
+    // our own title bar instead of the system one; the edges still resize the window
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 6px;
+    preferred-width: 560px;
+    preferred-height: 320px;
+    min-width: 480px;
+    min-height: 300px;
+
+    VerticalLayout {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        // ---- title bar: drag it to move, double click to maximize
+        Rectangle {
+            height: 40px;
+            background: Theme.bar;
+            WindowMoveArea {
+                TouchArea { double-clicked => { root.maximized = !root.maximized; } }
+            }
+            HorizontalLayout {
+                padding-left: 14px;
+                padding-right: 8px;
+                spacing: 6px;
+                Image { source: @image-url("../../../linux/art/eagle.png"); colorize: Theme.text; width: 24px; height: 24px; y: (parent.height - self.height) / 2; }
+                Text { text: root.title; color: Theme.text; font-size: 13px; font-weight: 700; vertical-alignment: center; horizontal-stretch: 1; }
+                VerticalLayout { alignment: center; WindowButton { kind: 0; name: "Minimize"; clicked => { root.minimized = true; } } }
+                VerticalLayout { alignment: center; WindowButton { kind: root.maximized ? 2 : 1; name: root.maximized ? "Restore" : "Maximize"; clicked => { root.maximized = !root.maximized; } } }
+                VerticalLayout { alignment: center; WindowButton { kind: 3; name: "Close"; clicked => { root.close-window(); } } }
+            }
+        }
+        // ---- the three games, growing with the window
+        body := Rectangle {
+            vertical-stretch: 1;
+            property <length> side: max(96px, min((self.width - 64px) / 3, min(self.height - 96px, 336px)));
+            VerticalLayout {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+                height: parent.height;
+                padding: 16px;
+                spacing: 4px;
+                alignment: center;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 16px;
+                    for game in root.games: Tile {
+                        game: game;
+                        side: body.side;
+                        clicked => { root.play(game.key); }
+                    }
+                }
+                Text { text: root.status; color: #f87171; font-size: 12px; height: 30px; wrap: word-wrap; horizontal-alignment: center; }
+            }
+        }
+    }
+    // a thin edge, so the window is seen on a black desktop
+    if !root.maximized: Rectangle { border-width: 1px; border-color: Theme.line; }
+}

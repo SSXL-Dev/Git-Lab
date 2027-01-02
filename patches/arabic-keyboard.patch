@@ -1,0 +1,392 @@
+diff --git a/src/android/shared/ui/chat/Keyboard.cpp b/src/android/shared/ui/chat/Keyboard.cpp
+index 5d74bd4..5382256 100644
+--- a/src/android/shared/ui/chat/Keyboard.cpp
++++ b/src/android/shared/ui/chat/Keyboard.cpp
+@@ -7,6 +7,7 @@
+ #include "common/api/protocol/Protocol.h"
+ #include "common/lib/util/Util.h"
+ #include "shared/ui/Ui.h"
++#include "shared/ui/font/Arabic.h"
+ 
+ namespace coop::chat::kb {
+ 
+@@ -19,7 +20,7 @@ struct Key {
+     float weight = 1.0f;
+ };
+ using Row = std::vector<Key>;
+-enum Layout { EN, RU, NUM };
++enum Layout { EN, AR, NUM };
+ 
+ // The mobile SA-MP and CRMP keyboards' rows (CKeyBoard::InitENG, InitRU, InitNUM): the letters as a phone's, the digits
+ // and signs on a layout of their own, the layout and send keys in the last row
+@@ -34,24 +35,26 @@ std::vector<Row> Rows(Layout l) {
+         for (const Row& p : parts) r.insert(r.end(), p.begin(), p.end());
+         return r;
+     };
++    wchar_t comma = l == AR ? L'،' : L',', ask = l == AR ? L'؟' : L'/';
+     Row last = l == NUM ? Row{{DIGITS, 0, 1.4f}, {CHAR, L',', 1}, {SPACE, 0, 4.6f}, {CHAR, L'.', 1}, {CHAR, L'/', 1}, {SEND, 0, 1.8f}}
+-                        : Row{{DIGITS, 0, 1.4f}, {LANG, 0, 1.4f}, {CHAR, L',', 1}, {SPACE, 0, 3.2f}, {CHAR, L'.', 1}, {CHAR, L'/', 1},
++                        : Row{{DIGITS, 0, 1.4f}, {LANG, 0, 1.4f}, {CHAR, comma, 1}, {SPACE, 0, 3.2f}, {CHAR, L'.', 1}, {CHAR, ask, 1},
+                               {SEND, 0, 1.8f}};
+     switch (l) {
+         case EN:
+             return {chars(L"qwertyuiop"), join({{{GAP, 0, 0.5f}}, chars(L"asdfghjkl"), {{GAP, 0, 0.5f}}}),
+                     join({{{SHIFT, 0, 1.5f}}, chars(L"zxcvbnm"), {{BACK, 0, 1.5f}}}), last};
+-        case RU:
+-            return {chars(L"йцукенгшщзх"), chars(L"фывапролджэ"), join({{{SHIFT, 0, 1.25f}}, chars(L"ячсмитьъбю"), {{BACK, 0, 1.25f}}}),
+-                    last};
++        case AR:
++            return {chars(L"ضصثقفغعهخحجد"), chars(L"شسيبلاتنمكط"),
++                    join({{{SHIFT, 0, 1.25f}}, chars(L"ئءؤرىةوزظذ"), {{BACK, 0, 1.25f}}}), last};
+         case NUM:
+             return {chars(L"1234567890"), chars(L"@#$%&*()-_"), join({chars(L"!?\"':;+=<>"), {{BACK, 0, 1.5f}}}), last};
+     }
+     return {};
+ }
+ 
+-// the colours of the CRMP keyboard (CKeyBoard::Render): its ground, the keys' signs, the pressed key and the rule
+-constexpr uint32_t kGround = 0xE6000000, kSign = 0xFF8A8886, kBlue = 0xFF3291F5, kWhite = 0xFFFFFFFF;
++// the keyboard's colours: a dark ground, raised keys, darker ones for what is not a letter, green for send and presses
++constexpr uint32_t kGround = 0xF00E1116, kKey = 0xFF2A313B, kSide = 0xFF1B2028, kEdge = 0xFF07090C, kSign = 0xFF9AA3AF,
++                   kAccent = 0xFF2DB87D, kWhite = 0xFFFFFFFF;
+ constexpr uint64_t kRepeatAfterMs = 450, kRepeatEveryMs = 70, kTapMs = 400;
+ 
+ struct Finger {
+@@ -83,11 +86,12 @@ void SetLayout(Layout l) {
+     g_rows = Rows(l);
+ }
+ 
+-// the keys' capitals by hand (towupper of the C locale leaves Cyrillic as it is)
++// shift's letter: capitals, and on the Arabic layout the alefs that have no key of their own
+ wchar_t Upper(wchar_t c) {
+     if (c >= L'a' && c <= L'z') return c - 32;
+-    if (c >= 0x430 && c <= 0x44F) return c - 0x20;  // а-я
+-    if (c == 0x451) return 0x401;                    // ё
++    if (c == L'ا') return L'أ';
++    if (c == L'ت') return L'إ';
++    if (c == L'ن') return L'آ';
+     return c;
+ }
+ 
+@@ -177,7 +181,7 @@ void Act(int row, int col) {
+             g_shiftMs = now;
+             break;
+         }
+-        case LANG: SetLayout(g_layout == RU ? EN : RU); break;
++        case LANG: SetLayout(g_layout == AR ? EN : AR); break;
+         case DIGITS: SetLayout(g_layout == NUM ? g_letters : NUM); break;
+         case SEND: {
+             std::string line = Trim(WideToUtf8(g_text));
+@@ -205,34 +209,58 @@ void Triangle(float ax, float ay, float bx, float by, float cx, float cy, uint32
+     ui::Quad(ax, ay, bx, by, cx, cy, cx, cy, argb);
+ }
+ 
++// a rectangle with round corners
++void Round(float x0, float y0, float x1, float y1, float r, uint32_t argb) {
++    r = std::min({r, (x1 - x0) * 0.5f, (y1 - y0) * 0.5f});
++    ui::Rect(x0 + r, y0, x1 - r, y1, argb);
++    ui::Rect(x0, y0 + r, x0 + r, y1 - r, argb);
++    ui::Rect(x1 - r, y0 + r, x1, y1 - r, argb);
++    static const float kCos[] = {1.0f, 0.866f, 0.5f, 0.0f}, kSin[] = {0.0f, 0.5f, 0.866f, 1.0f};
++    for (int i = 0; i < 3; ++i) {
++        float ax = r * kCos[i], ay = r * kSin[i], bx = r * kCos[i + 1], by = r * kSin[i + 1];
++        for (int c = 0; c < 4; ++c) {
++            float sx = c & 1 ? 1.0f : -1.0f, sy = c & 2 ? 1.0f : -1.0f;
++            float cx = c & 1 ? x1 - r : x0 + r, cy = c & 2 ? y1 - r : y0 + r;
++            Triangle(cx, cy, cx + sx * ax, cy + sy * ay, cx + sx * bx, cy + sy * by, argb);
++        }
++    }
++}
++
+ void DrawKey(const Key& k, float x, float y, float w, float h, bool down) {
++    if (k.kind == GAP) return;
++    float gap = h * 0.06f, round = h * 0.16f;
++    uint32_t face = down ? kAccent : k.kind == CHAR || k.kind == SPACE ? kKey : kSide;
++    if (k.kind == SEND) face = down ? kWhite : kAccent;
++    Round(x + gap, y + gap + h * 0.04f, x + w - gap, y + h - gap + h * 0.04f, round, kEdge);  // the key's shadow
++    Round(x + gap, y + gap, x + w - gap, y + h - gap, round, face);
+     float size = h / g_H * 0.42f;
+     float ty = y + (h - ui::LineHeight(size)) * 0.5f;
++    float cx = x + w * 0.5f, cy = y + h * 0.5f, s = h * 0.17f;
+     switch (k.kind) {
+-        case CHAR: ui::Text(x + w * 0.5f, ty, KeyText(k), size, kWhite, ui::CENTER); break;
+-        case LANG: ui::Text(x + w * 0.5f, ty, g_layout == RU ? "EN" : "RU", size * 0.8f, kWhite, ui::CENTER); break;
++        case CHAR: ui::Text(cx, ty, KeyText(k), size, kWhite, ui::CENTER); break;
++        case LANG: ui::Text(cx, ty, g_layout == AR ? "EN" : "عربي", size * 0.8f, kWhite, ui::CENTER); break;
+         case DIGITS:
+-            ui::Text(x + w * 0.5f, ty, g_layout != NUM ? "123" : g_letters == RU ? "АБВ" : "ABC", size * 0.8f, kWhite, ui::CENTER);
++            ui::Text(cx, ty, g_layout != NUM ? "123" : g_letters == AR ? "أبج" : "ABC", size * 0.8f, kWhite, ui::CENTER);
+             break;
+-        case SHIFT: {  // an arrow up: grey, white for a letter, blue held
+-            uint32_t c = g_caps ? kBlue : g_upper ? kWhite : kSign;
++        case SHIFT: {  // an arrow up: grey, white for a letter, green held
++            uint32_t c = g_caps ? kAccent : g_upper ? kWhite : kSign;
+             if (down) c = kWhite;
+-            Triangle(x + w * 0.36f, y + h * 0.52f, x + w * 0.5f, y + h * 0.24f, x + w * 0.64f, y + h * 0.52f, c);
+-            ui::Rect(x + w * 0.44f, y + h * 0.5f, x + w * 0.56f, y + h * 0.72f, c);
++            Triangle(cx - s, cy, cx, cy - s * 1.2f, cx + s, cy, c);
++            ui::Rect(cx - s * 0.4f, cy - s * 0.1f, cx + s * 0.4f, cy + s, c);
+             break;
+         }
+         case BACK: {  // a key pointing left
+             uint32_t c = down ? kWhite : kSign;
+-            Triangle(x + w * 0.30f, y + h * 0.5f, x + w * 0.42f, y + h * 0.3f, x + w * 0.42f, y + h * 0.7f, c);
+-            ui::Rect(x + w * 0.42f, y + h * 0.3f, x + w * 0.70f, y + h * 0.7f, c);
+-            float s = h * 0.08f, cx = x + w * 0.56f, cy = y + h * 0.5f;
+-            ui::Line(cx - s, cy - s, cx + s, cy + s, std::max(2.0f, h * 0.035f), 0xFF000000);
+-            ui::Line(cx - s, cy + s, cx + s, cy - s, std::max(2.0f, h * 0.035f), 0xFF000000);
++            Triangle(cx - s * 1.6f, cy, cx - s * 0.7f, cy - s, cx - s * 0.7f, cy + s, c);
++            ui::Rect(cx - s * 0.7f, cy - s, cx + s * 1.4f, cy + s, c);
++            float e = s * 0.45f, mx = cx + s * 0.35f, wl = std::max(2.0f, h * 0.035f);
++            ui::Line(mx - e, cy - e, mx + e, cy + e, wl, face);
++            ui::Line(mx - e, cy + e, mx + e, cy - e, wl, face);
+             break;
+         }
+-        case SPACE: ui::Rect(x + w * 0.07f, y + h * 0.36f, x + w * 0.93f, y + h * 0.64f, down ? kWhite : kSign); break;
++        case SPACE: ui::Rect(x + w * 0.3f, y + h * 0.62f, x + w * 0.7f, y + h * 0.68f, down ? kWhite : kSign); break;
+         case SEND:  // a triangle to the right
+-            Triangle(x + w * 0.36f, y + h * 0.26f, x + w * 0.66f, y + h * 0.5f, x + w * 0.36f, y + h * 0.74f, down ? kWhite : kSign);
++            Triangle(cx - s * 0.8f, cy - s * 1.1f, cx + s * 1.1f, cy, cx - s * 0.8f, cy + s * 1.1f, down ? kAccent : kWhite);
+             break;
+         case GAP: break;
+     }
+@@ -247,7 +275,7 @@ void Open(const std::vector<std::string>& history, const std::string& hint) {
+     g_shown = true;
+     g_history = history;
+     g_hint = hint;
+-    if (g_rows.empty()) SetLayout(ui::RussianFont() ? RU : EN);  // the game's language first, then the one last used
++    if (g_rows.empty()) SetLayout(EN);  // English first, then the one last used
+     else if (g_layout == NUM) SetLayout(g_letters);
+ }
+ 
+@@ -288,19 +316,20 @@ std::vector<std::string> Draw() {
+     float size = h / H * 0.40f, pad = W * 0.02f, room = W - h * 3 - pad * 2;
+     float ty = g_top + (h - ui::LineHeight(size)) * 0.5f;
+     std::wstring shown = g_text;
++    const bool rtl = ui::arabic::RightToLeft(shown);
+     while (!shown.empty() && ui::TextWidth(WideToUtf8(shown), size) > room) shown.erase(0, std::max<size_t>(1, shown.size() / 16));
+     std::string line = WideToUtf8(shown);
+     if (line.empty()) ui::Text(pad, ty, g_hint, size, kSign);
+-    else ui::Text(pad, ty, line, size, kWhite);
+-    if (now / 500 % 2 == 0) {
+-        float cx = pad + ui::TextWidth(line, size) + 2;
++    else ui::Text(rtl ? pad + room : pad, ty, line, size, kWhite, rtl ? ui::RIGHT : ui::LEFT);
++    if (now / 500 % 2 == 0) {  // an Arabic line grows to the left: the caret at its left end
++        float cx = rtl ? pad + room - ui::TextWidth(line, size) - 4 : pad + ui::TextWidth(line, size) + 2;
+         ui::Rect(cx, g_top + h * 0.22f, cx + std::max(2.0f, H * 0.003f), g_top + h * 0.78f, kWhite);
+     }
+     // ▲ ▼ through our earlier lines, ✕ closes
+     for (int i = 0; i < 3; ++i) {
+         float x0 = W - h * (float)(3 - i), cx = x0 + h * 0.5f, cy = g_top + h * 0.5f, s = h * 0.2f;
+         bool down = Pressed(-1, i);
+-        if (down) ui::Rect(x0, g_top, x0 + h, g_top + h, kBlue);
++        if (down) ui::Rect(x0, g_top, x0 + h, g_top + h, kAccent);
+         bool can = i == 2 || (i == 0 ? !g_history.empty() && g_historyAt != 0 : g_historyAt >= 0);
+         uint32_t c = down ? kWhite : can ? kSign : 0x608A8886;
+         if (i == 0) Triangle(cx - s, cy + s * 0.6f, cx, cy - s * 0.7f, cx + s, cy + s * 0.6f, c);
+@@ -311,7 +340,7 @@ std::vector<std::string> Draw() {
+             ui::Line(cx - s * 0.8f, cy + s * 0.8f, cx + s * 0.8f, cy - s * 0.8f, wl, c);
+         }
+     }
+-    ui::Rect(0, g_top + h - std::max(1.0f, H * 0.0015f), W, g_top + h + std::max(1.0f, H * 0.0015f), kBlue);
++    ui::Rect(0, g_top + h - std::max(1.0f, H * 0.0015f), W, g_top + h + std::max(1.0f, H * 0.0015f), kAccent);
+     // the keys: the pressed one lit blue, its sign over it
+     for (size_t r = 0; r < g_rows.size(); ++r) {
+         float total = 0;
+@@ -321,7 +350,6 @@ std::vector<std::string> Draw() {
+             const Key& k = g_rows[r][c];
+             float w = k.weight * W / total;
+             bool down = Pressed((int)r, (int)c);
+-            if (down && k.kind != SPACE && k.kind != GAP) ui::Rect(x, y, x + w, y + h, kBlue);
+             DrawKey(k, x, y, w, h, down);
+             x += w;
+         }
+diff --git a/src/android/shared/ui/chat/Keyboard.h b/src/android/shared/ui/chat/Keyboard.h
+index 21f6bb7..998de3a 100644
+--- a/src/android/shared/ui/chat/Keyboard.h
++++ b/src/android/shared/ui/chat/Keyboard.h
+@@ -1,7 +1,7 @@
+ #pragma once
+ // The chat's own keyboard, as the mobile SA-MP and CRMP clients draw theirs: a dark panel over the lower 55% of the
+-// screen, the line typed on its top row over a blue rule, four rows of keys under it (English, Russian, digits and signs;
+-// shift, delete, the layout, space, send) with the pressed key lit blue, ▲ ▼ through our earlier lines and ✕ at the
++// screen, the line typed on its top row over a blue rule, four rows of keys under it (English, Arabic, digits and signs;
++// shift, delete, the layout, space, send) with the pressed key lit green, ▲ ▼ through our earlier lines and ✕ at the
+ // line's right. A tap above the panel (off the chat) closes it. No window of Android's: the game keeps its focus and its
+ // touches. The touches of Android's UI thread, the drawing of the game's.
+ #include <string>
+diff --git a/src/android/shared/ui/font/Arabic.h b/src/android/shared/ui/font/Arabic.h
+new file mode 100644
+index 0000000..5ed0fe4
+--- /dev/null
++++ b/src/android/shared/ui/font/Arabic.h
+@@ -0,0 +1,129 @@
++#pragma once
++// Arabic for a text drawn letter by letter from left to right: the letters take their joined forms (U+FE70-) and the
++// line its visual order. Text with no Arabic in it comes back as it was.
++#include <algorithm>
++#include <string>
++#include <vector>
++
++namespace coop::ui::arabic {
++
++inline bool Letter(wchar_t c) { return (c >= 0x621 && c <= 0x6FF) || (c >= 0xFB50 && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFC); }
++inline bool Mark(wchar_t c) { return (c >= 0x64B && c <= 0x65F) || c == 0x670; }
++inline bool Digit(wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= 0x660 && c <= 0x669) || (c >= 0x6F0 && c <= 0x6F9); }
++
++// U+0621..U+064A: the isolated form and how many there are (1 alone, 2 joins the letter before, 4 both sides)
++struct Forms { wchar_t first; int count; };
++inline Forms FormsOf(wchar_t c) {
++    static const Forms k[] = {
++        {0xFE80, 1}, {0xFE81, 2}, {0xFE83, 2}, {0xFE85, 2}, {0xFE87, 2}, {0xFE89, 4}, {0xFE8D, 2}, {0xFE8F, 4}, {0xFE93, 2},
++        {0xFE95, 4}, {0xFE99, 4}, {0xFE9D, 4}, {0xFEA1, 4}, {0xFEA5, 4}, {0xFEA9, 2}, {0xFEAB, 2}, {0xFEAD, 2}, {0xFEAF, 2},
++        {0xFEB1, 4}, {0xFEB5, 4}, {0xFEB9, 4}, {0xFEBD, 4}, {0xFEC1, 4}, {0xFEC5, 4}, {0xFEC9, 4}, {0xFECD, 4},
++        {0, 0}, {0, 0}, {0, 0}, {0, 0}, {0, 0},  // U+063B..U+063F
++        {0x640, 4},                              // tatweel
++        {0xFED1, 4}, {0xFED5, 4}, {0xFED9, 4}, {0xFEDD, 4}, {0xFEE1, 4}, {0xFEE5, 4}, {0xFEE9, 4}, {0xFEED, 2}, {0xFEEF, 2},
++        {0xFEF1, 4}};
++    return c >= 0x621 && c <= 0x64A ? k[c - 0x621] : Forms{0, 0};
++}
++
++// joined forms, still in the order typed; the vowel marks are left out (they would stand beside their letters)
++inline std::wstring Shape(const std::wstring& in) {
++    std::wstring s, out;
++    for (wchar_t c : in)
++        if (!Mark(c)) s += c;
++    bool before = false;  // the letter before joins to this one
++    for (size_t i = 0; i < s.size(); ++i) {
++        wchar_t c = s[i];
++        Forms f = FormsOf(c);
++        if (!f.count) {
++            out += c;
++            before = false;
++            continue;
++        }
++        if (c == 0x644 && i + 1 < s.size()) {  // lam and an alef are one sign
++            wchar_t a = s[i + 1];
++            wchar_t both = a == 0x622 ? 0xFEF5 : a == 0x623 ? 0xFEF7 : a == 0x625 ? 0xFEF9 : a == 0x627 ? 0xFEFB : 0;
++            if (both) {
++                out += (wchar_t)(both + (before ? 1 : 0));
++                before = false;
++                ++i;
++                continue;
++            }
++        }
++        bool joinsBefore = before && f.count >= 2;
++        bool joinsAfter = f.count == 4 && i + 1 < s.size() && FormsOf(s[i + 1]).count >= 2;
++        if (c == 0x640) out += c;
++        else out += (wchar_t)(f.first + (joinsBefore ? (joinsAfter ? 3 : 1) : (joinsAfter ? 2 : 0)));
++        before = joinsAfter;
++    }
++    return out;
++}
++
++inline bool Has(const std::wstring& s) { return std::any_of(s.begin(), s.end(), Letter); }
++
++// right to left when the first letter is Arabic
++inline bool RightToLeft(const std::wstring& s) {
++    for (wchar_t c : s) {
++        if (Letter(c)) return true;
++        if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= 0x400 && c <= 0x45F)) return false;
++    }
++    return false;
++}
++
++inline wchar_t Mirror(wchar_t c) {
++    switch (c) {
++        case L'(': return L')';
++        case L')': return L'(';
++        case L'[': return L']';
++        case L']': return L'[';
++        case L'<': return L'>';
++        case L'>': return L'<';
++        default: return c;
++    }
++}
++
++inline std::wstring Visual(const std::wstring& in) {
++    if (!Has(in)) return in;
++    // the chat's ": what was said" after a name: the colon stays at the name's side, only the words are turned
++    if (in.size() > 2 && in[0] == L':' && in[1] == L' ') return L": " + Visual(in.substr(2));
++    const bool rtl = RightToLeft(in);
++    const std::wstring s = Shape(in);
++    const size_t n = s.size();
++    // 1 right to left, 0 left to right, -1 neither (spaces, signs): those go with their neighbours, else with the line
++    std::vector<int> dir(n, -1);
++    for (size_t i = 0; i < n; ++i) {
++        wchar_t c = s[i];
++        if (Digit(c)) dir[i] = 0;
++        else if (Letter(c) || c == 0x60C || c == 0x61B || c == 0x61F) dir[i] = 1;
++        else if ((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= 0xC0 && c <= 0x45F)) dir[i] = 0;
++    }
++    for (size_t i = 0; i < n;) {
++        if (dir[i] >= 0) {
++            ++i;
++            continue;
++        }
++        size_t j = i;
++        while (j < n && dir[j] < 0) ++j;
++        int left = i ? dir[i - 1] : (rtl ? 1 : 0), right = j < n ? dir[j] : (rtl ? 1 : 0);
++        for (size_t k = i; k < j; ++k) dir[k] = left == right ? left : (rtl ? 1 : 0);
++        i = j;
++    }
++    // the runs: on a right to left line the last one comes first; an Arabic run is written backwards
++    std::vector<std::wstring> runs;
++    for (size_t i = 0; i < n;) {
++        size_t j = i;
++        while (j < n && dir[j] == dir[i]) ++j;
++        std::wstring run = s.substr(i, j - i);
++        if (dir[i] == 1) {
++            std::reverse(run.begin(), run.end());
++            for (wchar_t& c : run) c = Mirror(c);
++        }
++        runs.push_back(run);
++        i = j;
++    }
++    if (rtl) std::reverse(runs.begin(), runs.end());
++    std::wstring out;
++    for (const std::wstring& r : runs) out += r;
++    return out;
++}
++
++}  // namespace coop::ui::arabic
+diff --git a/src/android/shared/ui/font/Font.cpp b/src/android/shared/ui/font/Font.cpp
+index b9a6e08..7862878 100644
+--- a/src/android/shared/ui/font/Font.cpp
++++ b/src/android/shared/ui/font/Font.cpp
+@@ -14,6 +14,7 @@
+ #include "common/lib/log/Log.h"
+ #include "common/lib/util/Util.h"
+ #include "shared/game/Game.h"
++#include "shared/ui/font/Arabic.h"
+ 
+ namespace coop::ui::font {
+ 
+@@ -61,6 +62,9 @@ std::u32string Charset() {
+     for (char32_t c = 0x410; c <= 0x44F; ++c) s += c;
+     s += U"ЁёІіЇїЄєҐґ«»—–…№°•·";  // · in the packs' titles
+     s += U"¡¿ºÀÁÂÃÄÇÈÉÊËÍÎÏÑÓÔÕÖÙÚÛÜßàáâãäçèéêëíîïñóôõöùúûüŒœĄąĆćĘęŁłŃńŚśŹźŻżĞğİıŞş“”„’";  // the other languages'
++    for (char32_t c = 0x621; c <= 0x64A; ++c) s += c;  // Arabic: the letters, their joined forms and its signs
++    for (char32_t c = 0xFE80; c <= 0xFEFC; ++c) s += c;
++    s += U"،؛؟";
+     for (uint32_t c : g_extra) s += (char32_t)c;
+     return s;
+ }
+@@ -240,7 +244,7 @@ bool Ready() {
+ float Width(const std::string& utf8, float px) {
+     if (!Ready()) return 0.0f;
+     float scale = px / g_cellH, w = 0;
+-    for (wchar_t c : Utf8ToWide(utf8))
++    for (wchar_t c : arabic::Visual(Utf8ToWide(utf8)))
+         if (const Glyph* g = Find((uint32_t)c)) w += g->advance * scale;
+     return w;
+ }
+@@ -249,7 +253,7 @@ void Text(float x, float y, const std::string& utf8, float px, uint32_t argb, in
+     if (!Ready() || utf8.empty()) return;
+     float scale = px / g_cellH;
+     if (align) x -= Width(utf8, px) * (align == 1 ? 0.5f : 1.0f);
+-    std::wstring text = Utf8ToWide(utf8);
++    std::wstring text = arabic::Visual(Utf8ToWide(utf8));
+     float pad = kPad * scale;
+     // a dark copy a little down and right first: the letters stand out on any ground, as the game's own with its drop
+     float shadow = std::max(1.0f, px * 0.06f);
